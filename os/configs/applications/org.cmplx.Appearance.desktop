@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Appearance
+GenericName=Desktop Appearance
+Comment=Change the desktop theme, glass, layout and motion
+Exec=appearance
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=theme;accent;colour;color;glass;blur;panel;dock;motion;font;
+StartupNotify=true
