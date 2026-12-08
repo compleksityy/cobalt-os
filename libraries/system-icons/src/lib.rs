@@ -1,4 +1,4 @@
-//! The Lucide icon set for cmplx-os.
+//! The Lucide icon set for Cobalt OS.
 //!
 //! The SVG files are the official Lucide assets, stored unmodified in
 //! `assets/icons/lucide`. Lucide is licensed under the ISC licence; see

@@ -1,0 +1,313 @@
+//! Turning the shell scene into the pixels of one surface.
+//!
+//! Every surface is drawn on its own canvas. The canvas origin is moved to the
+//! surface position, so the shell code keeps working in whole-screen
+//! coordinates and the panel still gets the wallpaper that sits under it. That
+//! is what makes the glass on a layer surface look like glass.
+//!
+//! The renderer stays independent of Wayland: it takes a [`Scene`] and returns a
+//! [`Canvas`]. The host decides where those pixels go.
+
+use crate::launcher::LauncherState;
+use shell::{DesktopLayout, Hover, LauncherView, ShellModel};
+use system_config::Settings;
+use system_theme::Theme;
+use system_ui::{Canvas, Rect};
+use system_wayland::Role;
+
+/// One surface's pixels, in the byte order a shared-memory buffer and a cairo
+/// ARGB32 surface expect on a little-endian machine: premultiplied BGRA.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SurfaceImage {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub bgra: Vec<u8>,
+}
+
+impl SurfaceImage {
+    pub fn from_canvas(canvas: &Canvas) -> Self {
+        let source = canvas.pixmap().data();
+        let mut bgra = Vec::with_capacity(source.len());
+        for px in source.as_chunks::<4>().0 {
+            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        Self {
+            width: canvas.width(),
+            height: canvas.height(),
+            scale: canvas.scale(),
+            bgra,
+        }
+    }
+
+    pub fn stride(&self) -> usize {
+        self.width as usize * 4
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.bgra.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bgra.is_empty()
+    }
+
+    /// Back to a canvas, so the headless host can write a PNG.
+    pub fn to_canvas(&self) -> Option<Canvas> {
+        let mut rgba = Vec::with_capacity(self.bgra.len());
+        for px in self.bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        Canvas::from_rgba8(self.width, self.height, self.scale, &rgba)
+    }
+
+    pub fn save_png(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
+        let canvas = self
+            .to_canvas()
+            .ok_or_else(|| "surface image has the wrong length".to_string())?;
+        canvas.save_png(path)
+    }
+
+    /// Rough memory cost of one copy of this surface.
+    pub fn memory_bytes(&self) -> usize {
+        self.bgra.len()
+    }
+}
+
+/// Everything a surface needs to draw itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene<'a> {
+    pub theme: &'a Theme,
+    pub settings: &'a Settings,
+    pub model: &'a ShellModel,
+    pub layout: &'a DesktopLayout,
+    pub launcher: &'a LauncherState,
+    pub launcher_progress: f32,
+    pub hover: &'a Hover,
+    pub screen: (f32, f32),
+    pub scale: f32,
+}
+
+/// The size of a surface in logical pixels.
+pub fn surface_size(role: Role, layout: &DesktopLayout, screen: (f32, f32)) -> (f32, f32) {
+    match role {
+        Role::Wallpaper | Role::Launcher => screen,
+        Role::Panel => (layout.panel.w, layout.panel.h),
+        Role::Dock => (layout.dock.w, layout.dock.h),
+        Role::Notification => (layout.notification.w, layout.notification.h),
+        Role::Widget => (layout.widget.w, layout.widget.h),
+    }
+}
+
+/// The rect of a surface in screen coordinates.
+pub fn surface_rect(role: Role, layout: &DesktopLayout, screen: (f32, f32)) -> Rect {
+    match role {
+        Role::Wallpaper | Role::Launcher => Rect::new(0.0, 0.0, screen.0, screen.1),
+        Role::Panel => layout.panel,
+        Role::Dock => layout.dock,
+        Role::Notification => layout.notification,
+        Role::Widget => layout.widget,
+    }
+}
+
+/// Draw one surface. `None` means the surface has nothing to show.
+pub fn render_surface(scene: &Scene, role: Role) -> Option<Canvas> {
+    let (w, h) = surface_size(role, scene.layout, scene.screen);
+    if w < 1.0 || h < 1.0 {
+        return None;
+    }
+    if role == Role::Notification && scene.model.notifications.is_empty() {
+        return None;
+    }
+    let rect = surface_rect(role, scene.layout, scene.screen);
+    let mut canvas = Canvas::with_scale(w.round() as u32, h.round() as u32, scene.scale);
+    if !role.is_fullscreen() {
+        // Draw in screen coordinates, so the wallpaper slice under the surface
+        // is the real one.
+        canvas.set_origin(-rect.x, -rect.y);
+    }
+    shell::paint_wallpaper_region(&mut canvas, scene.theme, scene.screen);
+    match role {
+        Role::Wallpaper => {}
+        Role::Widget => shell::paint_widget(
+            &mut canvas,
+            scene.theme,
+            scene.settings,
+            scene.model,
+            scene.layout,
+        ),
+        Role::Notification => {
+            shell::paint_notification(&mut canvas, scene.theme, scene.model, scene.layout)
+        }
+        Role::Panel => shell::paint_panel(
+            &mut canvas,
+            scene.theme,
+            scene.settings,
+            scene.model,
+            scene.layout,
+            scene.hover,
+        ),
+        Role::Dock => shell::paint_dock(
+            &mut canvas,
+            scene.theme,
+            scene.settings,
+            scene.model,
+            scene.layout,
+            scene.hover,
+        ),
+        Role::Launcher => {
+            // The launcher draws its search results, not every installed
+            // application, so a typed query narrows the visible tiles.
+            let apps: Vec<shell::AppEntry> = scene
+                .launcher
+                .results()
+                .iter()
+                .map(|item| shell::AppEntry {
+                    app_id: item.app_id.clone(),
+                    name: item.name.clone(),
+                    category: item.category.clone(),
+                })
+                .collect();
+            let view = LauncherView {
+                progress: scene.launcher_progress,
+                query: scene.launcher.query(),
+                selected: scene.launcher.selected(),
+                hover_tile: scene.hover.launcher_tile,
+                hover_search: scene.hover.launcher_search,
+            };
+            shell::paint_launcher(
+                &mut canvas,
+                scene.theme,
+                scene.settings,
+                &apps,
+                scene.layout,
+                &view,
+            );
+        }
+    }
+    Some(canvas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shell::{layout, ShellModel};
+    use system_config::Settings;
+
+    fn setup() -> (Settings, Theme, ShellModel, DesktopLayout, LauncherState) {
+        let settings = Settings::default();
+        let theme = settings.theme(true);
+        let model = ShellModel::with_defaults("21:42".into(), "Mon 8 Dec".into());
+        let layout = layout(1280.0, 720.0, &settings, &model);
+        (settings, theme, model, layout, LauncherState::default())
+    }
+
+    fn scene<'a>(
+        theme: &'a Theme,
+        settings: &'a Settings,
+        model: &'a ShellModel,
+        layout: &'a DesktopLayout,
+        launcher: &'a LauncherState,
+        hover: &'a Hover,
+    ) -> Scene<'a> {
+        Scene {
+            theme,
+            settings,
+            model,
+            layout,
+            launcher,
+            launcher_progress: 1.0,
+            hover,
+            screen: (1280.0, 720.0),
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_panel_surface_is_the_size_of_the_panel() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let canvas = render_surface(&s, Role::Panel).expect("panel");
+        assert_eq!(canvas.width(), 1280);
+        assert_eq!(canvas.height(), settings.desktop.panel.size as u32);
+        assert_eq!(canvas.origin(), (-0.0, -0.0));
+    }
+
+    #[test]
+    fn a_widget_surface_keeps_its_screen_position_as_its_origin() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let canvas = render_surface(&s, Role::Widget).expect("widget");
+        assert_eq!(canvas.origin(), (-layout.widget.x, -layout.widget.y));
+        assert_eq!(canvas.width(), layout.widget.w as u32);
+    }
+
+    #[test]
+    fn a_hidden_component_has_no_surface() {
+        let (mut settings, _, mut model, layout, launcher) = setup();
+        settings.desktop.dock.visible = false;
+        model.notifications.clear();
+        let theme = settings.theme(true);
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        assert!(render_surface(&s, Role::Notification).is_none());
+    }
+
+    #[test]
+    fn every_surface_has_visible_pixels() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        for role in Role::ALL {
+            let canvas = render_surface(&s, role).unwrap_or_else(|| panic!("{role} missing"));
+            assert!(
+                canvas.pixmap().data().chunks(4).any(|px| px[3] > 0),
+                "{role} rendered nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn the_launcher_surface_covers_the_screen_and_takes_the_keyboard() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let canvas = render_surface(&s, Role::Launcher).expect("launcher");
+        assert_eq!((canvas.width(), canvas.height()), (1280, 720));
+        assert_eq!(Role::Launcher.keyboard().id(), "exclusive");
+    }
+
+    #[test]
+    fn an_image_round_trips_through_the_byte_format() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let canvas = render_surface(&s, Role::Panel).expect("panel");
+        let image = SurfaceImage::from_canvas(&canvas);
+        assert_eq!(image.stride(), canvas.width() as usize * 4);
+        assert_eq!(
+            image.byte_len(),
+            (canvas.width() * canvas.height() * 4) as usize
+        );
+        let back = image.to_canvas().expect("canvas");
+        assert_eq!(back.pixmap().data(), canvas.pixmap().data());
+        // BGRA of an opaque blue pixel keeps its alpha.
+        assert_eq!(image.bgra[3], 255);
+    }
+
+    #[test]
+    fn a_surface_can_be_written_to_a_png() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let s = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let canvas = render_surface(&s, Role::Dock).expect("dock");
+        let image = SurfaceImage::from_canvas(&canvas);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dock.png");
+        image.save_png(&path).expect("png");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[1..4], b"PNG");
+    }
+}

@@ -1,0 +1,38 @@
+[package]
+name = "session-host"
+description = "Cobalt OS session host: puts the shell on a Wayland desktop and handles input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "session_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cobalt-session"
+path = "src/main.rs"
+
+[dependencies]
+shell.workspace = true
+system-anim.workspace = true
+system-config.workspace = true
+system-core.workspace = true
+system-icons.workspace = true
+system-theme.workspace = true
+system-ui.workspace = true
+system-wayland.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# The desktop host needs GTK 4 and libgtk4-layer-shell, which only exist on
+# Linux. Every other platform builds the portable session core and the
+# headless host, so the logic stays testable everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = "0.11"
+gtk4-layer-shell = "0.9"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,7 +1,12 @@
-//! The cmplx-os shell: panel, dock, launcher and notifications.
+//! The Cobalt OS shell: panel, dock, launcher and notifications.
 //!
 //! This crate holds the layout and the drawing. It has no session or window
 //! system code, so it can be tested and previewed on any machine.
+//!
+//! Each component has a `paint_*` function. A full desktop canvas calls all of
+//! them. A session host calls one of them on a small canvas whose origin is
+//! moved to the surface position, so the same code draws one panel on a
+//! Wayland layer surface and the whole desktop in a preview.
 
 use system_config::{Edge, Settings};
 use system_core::{format_bytes, Reading};
@@ -83,11 +88,25 @@ impl ShellModel {
             notifications: vec![Notification {
                 app: "Updates".into(),
                 title: "System is up to date".into(),
-                body: "cmplx-os 0.1 (development). No restart is needed.".into(),
+                body: "Cobalt OS 0.2 (development). No restart is needed.".into(),
             }],
             hardware: system_core::collect(),
         }
     }
+}
+
+/// The applications the dock shows, in pinned order.
+///
+/// A pinned id with no installed application is left out, so the dock and its
+/// click regions always agree on which icon is where.
+pub fn pinned_apps<'a>(settings: &Settings, model: &'a ShellModel) -> Vec<&'a AppEntry> {
+    settings
+        .desktop
+        .dock
+        .pinned
+        .iter()
+        .filter_map(|id| model.apps.iter().find(|a| &a.app_id == id))
+        .collect()
 }
 
 /// Default dock height and spacing from the settings, in logical pixels.
@@ -117,13 +136,7 @@ pub fn layout(width: f32, height: f32, settings: &Settings, model: &ShellModel) 
     let icon_size = settings.desktop.dock.icon_size;
     let spacing = settings.desktop.dock.spacing;
     let dock_h = settings.desktop.dock.size;
-    let pinned: Vec<&AppEntry> = settings
-        .desktop
-        .dock
-        .pinned
-        .iter()
-        .filter_map(|id| model.apps.iter().find(|a| &a.app_id == id))
-        .collect();
+    let pinned = pinned_apps(settings, model);
     let count = pinned.len().max(1) as f32;
     let dock_w = count * icon_size + (count - 1.0) * spacing + 28.0;
     let margin = 16.0;
@@ -201,11 +214,19 @@ pub fn layout(width: f32, height: f32, settings: &Settings, model: &ShellModel) 
     }
 }
 
-/// Draw the desktop backdrop: a dark gradient with two soft accent glows.
-pub fn paint_wallpaper(canvas: &mut Canvas, theme: &Theme) {
+/// Draw the desktop backdrop across `screen`: a dark gradient with two soft
+/// accent glows.
+///
+/// The canvas origin decides which part of that backdrop lands on the canvas, so
+/// a panel surface gets the same pixels that sit under it on the full desktop.
+pub fn paint_wallpaper_region(canvas: &mut Canvas, theme: &Theme, screen: (f32, f32)) {
     let p = &theme.palette;
-    canvas.fill_vertical(p.background, p.background.mix(p.surface, 0.55));
-    let (w, h) = (canvas.width() as f32, canvas.height() as f32);
+    let (w, h) = (screen.0.max(1.0), screen.1.max(1.0));
+    canvas.fill_vertical_in(
+        Rect::new(0.0, 0.0, w, h),
+        p.background,
+        p.background.mix(p.surface, 0.55),
+    );
     canvas.fill_circle(w * 0.2, h * 0.28, h * 0.42, p.accent.with_alpha(46));
     canvas.fill_circle(
         w * 0.78,
@@ -217,166 +238,249 @@ pub fn paint_wallpaper(canvas: &mut Canvas, theme: &Theme) {
     canvas.blur_rect(Rect::new(0.0, 0.0, w, h), 90.0);
 }
 
-/// Draw the desktop: wallpaper, widget, notification, dock and panel.
-pub fn render_desktop(
+/// Draw the wallpaper for a canvas that covers the whole screen.
+pub fn paint_wallpaper(canvas: &mut Canvas, theme: &Theme) {
+    let screen = (canvas.width() as f32, canvas.height() as f32);
+    paint_wallpaper_region(canvas, theme, screen);
+}
+
+/// What the pointer is over. The panel, the dock and the launcher draw a
+/// highlight for the hovered item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Hover {
+    pub panel_launcher: bool,
+    pub panel_status: Option<usize>,
+    pub dock_icon: Option<usize>,
+    pub notification: bool,
+    pub launcher_tile: Option<usize>,
+    pub launcher_search: bool,
+}
+
+/// What the launcher shows: opening progress, the typed query and the selected
+/// and hovered tiles.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LauncherView<'a> {
+    pub progress: f32,
+    pub query: &'a str,
+    pub selected: Option<usize>,
+    pub hover_tile: Option<usize>,
+    pub hover_search: bool,
+}
+
+impl Default for LauncherView<'_> {
+    fn default() -> Self {
+        Self {
+            progress: 1.0,
+            query: "",
+            selected: None,
+            hover_tile: None,
+            hover_search: false,
+        }
+    }
+}
+
+/// The system card: measured hardware readings only.
+pub fn paint_widget(
     canvas: &mut Canvas,
     theme: &Theme,
     settings: &Settings,
     model: &ShellModel,
-) -> DesktopLayout {
+    l: &DesktopLayout,
+) {
     let p = &theme.palette;
     let body = theme.typography.size(0);
     let small = theme.typography.size(-1);
-    let w = canvas.width() as f32;
-    let h = canvas.height() as f32;
-    let l = layout(w, h, settings, model);
-
-    paint_wallpaper(canvas, theme);
-
-    // ---- System widget ----
-    if l.widget.w > 0.0 {
-        // Only measured readings are listed. A value the kernel does not provide is
-        // left out rather than guessed, and the footer says why the card is short.
-        canvas.glass(l.widget, theme);
+    let _ = settings;
+    if l.widget.w <= 0.0 {
+        return;
+    }
+    // Only measured readings are listed. A value the kernel does not provide is
+    // left out rather than guessed, and the footer says why the card is short.
+    canvas.glass(l.widget, theme);
+    canvas.text(
+        "System",
+        l.widget.x + 18.0,
+        l.widget.y + 18.0,
+        body,
+        p.text,
+        Weight::Medium,
+    );
+    let report = &model.hardware;
+    let mut rows: Vec<(&str, String)> = vec![(
+        "CPU",
+        format!("{} logical cores", report.cpu.logical_cores.max(1)),
+    )];
+    if !report.os_name.is_empty() {
+        rows.push(("System", report.os_name.clone()));
+    }
+    if report.memory.total_kib > 0 {
+        rows.push((
+            "Memory",
+            format!(
+                "{} of {}",
+                format_bytes(report.memory.used_kib() * 1024),
+                format_bytes(report.memory.total_kib * 1024)
+            ),
+        ));
+    }
+    if let Some(gpu) = report.gpus.first() {
+        let driver = gpu
+            .driver
+            .value()
+            .map(String::as_str)
+            .unwrap_or("driver unknown");
+        rows.push(("GPU", format!("{} {driver}", gpu.vendor.label())));
+        if let Reading::Known { value } = gpu.temperature_c {
+            rows.push(("GPU temperature", format!("{value:.0} C")));
+        }
+    }
+    if let Reading::Known { value } = report.cpu.temperature_c {
+        rows.push(("CPU temperature", format!("{value:.0} C")));
+    }
+    if !report.disks.is_empty() {
+        rows.push(("Storage", format!("{} devices", report.disks.len())));
+    }
+    let mut y = l.widget.y + 18.0 + body + 16.0;
+    for (label, value) in &rows {
         canvas.text(
-            "System",
+            label,
             l.widget.x + 18.0,
-            l.widget.y + 18.0,
-            body,
-            p.text,
-            Weight::Medium,
-        );
-        let report = &model.hardware;
-        let mut rows: Vec<(&str, String)> = vec![(
-            "CPU",
-            format!("{} logical cores", report.cpu.logical_cores.max(1)),
-        )];
-        if !report.os_name.is_empty() {
-            rows.push(("System", report.os_name.clone()));
-        }
-        if report.memory.total_kib > 0 {
-            rows.push((
-                "Memory",
-                format!(
-                    "{} of {}",
-                    format_bytes(report.memory.used_kib() * 1024),
-                    format_bytes(report.memory.total_kib * 1024)
-                ),
-            ));
-        }
-        if let Some(gpu) = report.gpus.first() {
-            let driver = gpu
-                .driver
-                .value()
-                .map(String::as_str)
-                .unwrap_or("driver unknown");
-            rows.push(("GPU", format!("{} {driver}", gpu.vendor.label())));
-            if let Reading::Known { value } = gpu.temperature_c {
-                rows.push(("GPU temperature", format!("{value:.0} C")));
-            }
-        }
-        if let Reading::Known { value } = report.cpu.temperature_c {
-            rows.push(("CPU temperature", format!("{value:.0} C")));
-        }
-        if !report.disks.is_empty() {
-            rows.push(("Storage", format!("{} devices", report.disks.len())));
-        }
-        let mut y = l.widget.y + 18.0 + body + 16.0;
-        for (label, value) in &rows {
-            canvas.text(
-                label,
-                l.widget.x + 18.0,
-                y,
-                small,
-                p.text_secondary,
-                Weight::Regular,
-            );
-            let vw = canvas.text_width(value, small, Weight::Regular);
-            canvas.text(
-                value,
-                l.widget.right() - 18.0 - vw,
-                y,
-                small,
-                p.text,
-                Weight::Regular,
-            );
-            y += small + 15.0;
-        }
-        let footer = if cfg!(target_os = "linux") {
-            "Measured from /proc and /sys"
-        } else {
-            "Hardware readings need Linux"
-        };
-        canvas.text(
-            footer,
-            l.widget.x + 18.0,
-            l.widget.bottom() - small - 16.0,
-            theme.typography.size(-2),
+            y,
+            small,
             p.text_secondary,
             Weight::Regular,
         );
+        let vw = canvas.text_width(value, small, Weight::Regular);
+        canvas.text(
+            value,
+            l.widget.right() - 18.0 - vw,
+            y,
+            small,
+            p.text,
+            Weight::Regular,
+        );
+        y += small + 15.0;
     }
+    let footer = if cfg!(target_os = "linux") {
+        "Measured from /proc and /sys"
+    } else {
+        "Hardware readings need Linux"
+    };
+    canvas.text(
+        footer,
+        l.widget.x + 18.0,
+        l.widget.bottom() - small - 16.0,
+        theme.typography.size(-2),
+        p.text_secondary,
+        Weight::Regular,
+    );
+}
 
-    // ---- Notification ----
-    if l.notification.w > 0.0 {
-        if let Some(n) = model.notifications.first() {
-            canvas.glass(l.notification, theme);
-            let icon = Rect::new(l.notification.x + 18.0, l.notification.y + 20.0, 24.0, 24.0);
-            canvas.icon(system_icons::status_icon("notifications"), icon, p.accent);
-            let tx = icon.right() + 14.0;
-            canvas.text(
-                &n.app,
-                tx,
-                l.notification.y + 18.0,
-                small,
-                p.text_secondary,
-                Weight::Regular,
-            );
-            canvas.text(
-                &n.title,
-                tx,
-                l.notification.y + 38.0,
-                body,
-                p.text,
-                Weight::Medium,
-            );
-            canvas.text(
-                &n.body,
-                tx,
-                l.notification.y + 60.0,
-                theme.typography.size(-1),
-                p.text_secondary,
-                Weight::Regular,
-            );
-        }
+/// The first notification card.
+pub fn paint_notification(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    model: &ShellModel,
+    l: &DesktopLayout,
+) {
+    let p = &theme.palette;
+    let body = theme.typography.size(0);
+    let small = theme.typography.size(-1);
+    if l.notification.w <= 0.0 {
+        return;
     }
+    let Some(n) = model.notifications.first() else {
+        return;
+    };
+    canvas.glass(l.notification, theme);
+    let icon = Rect::new(l.notification.x + 18.0, l.notification.y + 20.0, 24.0, 24.0);
+    canvas.icon(system_icons::status_icon("notifications"), icon, p.accent);
+    let tx = icon.right() + 14.0;
+    canvas.text(
+        &n.app,
+        tx,
+        l.notification.y + 18.0,
+        small,
+        p.text_secondary,
+        Weight::Regular,
+    );
+    canvas.text(
+        &n.title,
+        tx,
+        l.notification.y + 38.0,
+        body,
+        p.text,
+        Weight::Medium,
+    );
+    canvas.text(
+        &n.body,
+        tx,
+        l.notification.y + 60.0,
+        theme.typography.size(-1),
+        p.text_secondary,
+        Weight::Regular,
+    );
+}
 
-    // ---- Dock ----
-    if settings.desktop.dock.visible {
-        canvas.glass(l.dock, theme);
-        for (entry, rect) in model
-            .apps
-            .iter()
-            .filter(|a| settings.desktop.dock.pinned.iter().any(|p| p == &a.app_id))
-            .zip(l.dock_icons.iter())
-        {
-            let tile = rect.inset(-6.0);
-            canvas.fill_rect(tile, p.elevated.with_alpha(150), theme.radius * 0.6);
-            canvas.icon(system_icons::app_icon(&entry.app_id), *rect, p.text);
-        }
-        // Running indicator for the first pinned application.
-        if let Some(first) = l.dock_icons.first() {
-            canvas.fill_rect(
-                Rect::new(first.center_x() - 8.0, l.dock.bottom() - 9.0, 16.0, 3.0),
-                p.accent,
-                2.0,
-            );
-        }
+/// The dock with one tile per pinned application.
+pub fn paint_dock(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    settings: &Settings,
+    model: &ShellModel,
+    l: &DesktopLayout,
+    hover: &Hover,
+) {
+    let p = &theme.palette;
+    if !settings.desktop.dock.visible || l.dock.w <= 0.0 {
+        return;
     }
+    canvas.glass(l.dock, theme);
+    for (index, (entry, rect)) in pinned_apps(settings, model)
+        .into_iter()
+        .zip(l.dock_icons.iter())
+        .enumerate()
+    {
+        let hovered = hover.dock_icon == Some(index);
+        let tile = rect.inset(-6.0);
+        let fill = if hovered {
+            p.elevated.with_alpha(220)
+        } else {
+            p.elevated.with_alpha(150)
+        };
+        canvas.fill_rect(tile, fill, theme.radius * 0.6);
+        canvas.icon(system_icons::app_icon(&entry.app_id), *rect, p.text);
+    }
+    // Running indicator for the first pinned application.
+    if let Some(first) = l.dock_icons.first() {
+        canvas.fill_rect(
+            Rect::new(first.center_x() - 8.0, l.dock.bottom() - 9.0, 16.0, 3.0),
+            p.accent,
+            2.0,
+        );
+    }
+}
 
-    // ---- Panel ----
+/// The panel: launcher button, clock, date and status icons.
+pub fn paint_panel(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    settings: &Settings,
+    model: &ShellModel,
+    l: &DesktopLayout,
+    hover: &Hover,
+) {
+    let p = &theme.palette;
+    let small = theme.typography.size(-1);
     // Panels touch the screen edge, so they have square corners.
     canvas.glass_with(l.panel, theme, &theme.glass, 0.0);
+    if hover.panel_launcher {
+        canvas.fill_rect(
+            l.panel_launcher_button.inset(-6.0),
+            p.elevated.with_alpha(150),
+            theme.radius * 0.6,
+        );
+    }
     canvas.icon(
         "search",
         Rect::new(
@@ -415,31 +519,105 @@ pub fn render_desktop(
                 2 => "bluetooth",
                 _ => "bell",
             };
-            canvas.icon(name, *rect, p.text_secondary);
+            let colour = if hover.panel_status == Some(i) {
+                p.text
+            } else {
+                p.text_secondary
+            };
+            canvas.icon(name, *rect, colour);
         }
     }
-    l
 }
 
-/// Draw the application launcher over a dimmed desktop.
-pub fn render_launcher(
+/// The clickable regions inside the launcher.
+///
+/// The painter and the session host both read this, so a click lands on the
+/// tile that is drawn under the pointer.
+#[derive(Clone, Debug, Default)]
+pub struct LauncherRegions {
+    pub search: Rect,
+    pub tiles: Vec<Rect>,
+    pub columns: usize,
+    pub power: Rect,
+}
+
+/// Compute the launcher regions for a layout.
+///
+/// `app_count` is the number of entries the launcher is showing, which for a
+/// search is the number of results, not the number of installed applications.
+pub fn launcher_regions(
+    theme: &Theme,
+    settings: &Settings,
+    app_count: usize,
+    l: &DesktopLayout,
+) -> LauncherRegions {
+    let pad = 26.0;
+    let small = theme.typography.size(-1);
+    let title_size = theme.typography.size(2);
+    let search = Rect::new(
+        l.launcher.x + pad,
+        l.launcher.y + pad + title_size + 14.0,
+        l.launcher.w - pad * 2.0,
+        42.0,
+    );
+    let columns = settings.desktop.launcher.grid_columns.max(3) as usize;
+    let tile_w = (l.launcher.w - pad * 2.0 - (columns as f32 - 1.0) * 12.0) / columns as f32;
+    let tile_h = 88.0;
+    let first = search.bottom() + 22.0 + small + 12.0;
+    let mut tiles = Vec::new();
+    for i in 0..app_count.min(columns * 3) {
+        let (col, row) = (i % columns, i / columns);
+        tiles.push(Rect::new(
+            l.launcher.x + pad + col as f32 * (tile_w + 12.0),
+            first + row as f32 * (tile_h + 12.0),
+            tile_w,
+            tile_h,
+        ));
+    }
+    let power = Rect::new(
+        l.launcher.right() - pad - 28.0,
+        l.launcher.bottom() - pad - 24.0,
+        24.0,
+        24.0,
+    );
+    LauncherRegions {
+        search,
+        tiles,
+        columns,
+        power,
+    }
+}
+
+/// The application launcher card, over a dimmed desktop.
+///
+/// `progress` is the opening animation, from 0.0 to 1.0. A reduced-motion
+/// session passes 1.0 on the first frame.
+pub fn paint_launcher(
     canvas: &mut Canvas,
     theme: &Theme,
     settings: &Settings,
-    model: &ShellModel,
-) -> DesktopLayout {
+    apps: &[AppEntry],
+    l: &DesktopLayout,
+    view: &LauncherView,
+) {
     let p = &theme.palette;
-    let w = canvas.width() as f32;
-    let h = canvas.height() as f32;
-    let l = layout(w, h, settings, model);
-
-    render_desktop(canvas, theme, settings, model);
-    canvas.fill_rect(Rect::new(0.0, 0.0, w, h), Rgba::rgba(0, 0, 0, 120), 0.0);
+    let w = canvas.width() as f32 + canvas.origin().0.abs();
+    let h = canvas.height() as f32 + canvas.origin().1.abs();
+    let progress = view.progress.clamp(0.0, 1.0);
+    if progress <= 0.0 {
+        return;
+    }
+    canvas.fill_rect(
+        Rect::new(0.0, 0.0, w, h),
+        Rgba::rgba(0, 0, 0, (120.0 * progress).round() as u8),
+        0.0,
+    );
     canvas.glass(l.launcher, theme);
 
     let pad = 26.0;
     let small = theme.typography.size(-1);
     let title_size = theme.typography.size(2);
+    let r = launcher_regions(theme, settings, apps.len(), l);
 
     canvas.text(
         "Applications",
@@ -450,109 +628,145 @@ pub fn render_launcher(
         Weight::Medium,
     );
 
-    let search = Rect::new(
-        l.launcher.x + pad,
-        l.launcher.y + pad + title_size + 14.0,
-        l.launcher.w - pad * 2.0,
-        42.0,
-    );
-    canvas.fill_rect(search, p.elevated.with_alpha(190), theme.radius * 0.75);
+    let search_fill = if view.hover_search {
+        p.elevated.with_alpha(230)
+    } else {
+        p.elevated.with_alpha(190)
+    };
+    canvas.fill_rect(r.search, search_fill, theme.radius * 0.75);
     canvas.icon(
         "search",
-        Rect::new(search.x + 14.0, search.center_y() - 8.0, 16.0, 16.0),
+        Rect::new(r.search.x + 14.0, r.search.center_y() - 8.0, 16.0, 16.0),
         p.text_secondary,
     );
-    canvas.text(
-        "Search applications, settings and files",
-        search.x + 42.0,
-        search.center_y() - small * 0.62,
-        small,
-        p.text_secondary,
-        Weight::Regular,
-    );
-
-    let mut y = search.bottom() + 22.0;
-    canvas.text(
-        "Pinned",
-        l.launcher.x + pad,
-        y,
-        small,
-        p.text_secondary,
-        Weight::Medium,
-    );
-    y += small + 12.0;
-
-    let columns = settings.desktop.launcher.grid_columns.max(3) as usize;
-    let tile_w = (l.launcher.w - pad * 2.0 - (columns as f32 - 1.0) * 12.0) / columns as f32;
-    let tile_h = 88.0;
-    for (i, entry) in model.apps.iter().take(columns * 3).enumerate() {
-        let col = i % columns;
-        let row = i / columns;
-        let tile = Rect::new(
-            l.launcher.x + pad + col as f32 * (tile_w + 12.0),
-            y + row as f32 * (tile_h + 12.0),
-            tile_w,
-            tile_h,
-        );
-        canvas.fill_rect(tile, p.elevated.with_alpha(140), theme.radius);
-        canvas.icon(
-            system_icons::app_icon(&entry.app_id),
-            Rect::new(tile.center_x() - 13.0, tile.y + 16.0, 26.0, 26.0),
-            p.text,
-        );
-        let name = if entry.name.len() > 14 {
-            format!("{}...", &entry.name[..12])
-        } else {
-            entry.name.clone()
-        };
-        let nw = canvas.text_width(&name, small, Weight::Regular);
+    let baseline = r.search.center_y() - small * 0.62;
+    if view.query.is_empty() {
         canvas.text(
-            &name,
-            tile.center_x() - nw / 2.0,
-            tile.y + 52.0,
+            "Search applications, settings and files",
+            r.search.x + 42.0,
+            baseline,
+            small,
+            p.text_secondary,
+            Weight::Regular,
+        );
+    } else {
+        canvas.text(
+            view.query,
+            r.search.x + 42.0,
+            baseline,
             small,
             p.text,
             Weight::Regular,
         );
-        let cw = canvas.text_width(&entry.category, theme.typography.size(-2), Weight::Regular);
-        canvas.text(
-            &entry.category,
-            tile.center_x() - cw / 2.0,
-            tile.y + 68.0,
-            theme.typography.size(-2),
-            p.text_secondary,
-            Weight::Regular,
-        );
+        // The search field always holds the keyboard while the launcher is open.
+        let caret = r.search.x + 42.0 + canvas.text_width(view.query, small, Weight::Regular) + 1.0;
+        canvas.fill_rect(Rect::new(caret, baseline, 1.5, small + 2.0), p.accent, 0.0);
     }
 
-    // Categories, from the real application list.
-    let mut categories: Vec<&str> = model.apps.iter().map(|a| a.category.as_str()).collect();
-    categories.sort_unstable();
-    categories.dedup();
-    let shown = model.apps.len().min(columns * 3);
-    let rows_used = shown.div_ceil(columns) as f32;
-    let cat_y = y + rows_used * (tile_h + 12.0) + 14.0;
-    canvas.text(
-        "Categories",
-        l.launcher.x + pad,
-        cat_y,
-        small,
-        p.text_secondary,
-        Weight::Medium,
-    );
-    let mut cx = l.launcher.x + pad;
-    for category in &categories {
-        let w = canvas.text_width(category, small, Weight::Regular) + 28.0;
-        let chip = Rect::new(cx, cat_y + small + 12.0, w, 28.0);
-        canvas.fill_rect(chip, p.elevated.with_alpha(150), 14.0);
-        canvas.text_centred(
-            category,
-            chip,
-            theme.typography.size(-2),
+    if apps.is_empty() {
+        // No application desktop entries were found, or nothing matches the
+        // query. Say so instead of drawing tiles that cannot start anything.
+        let y = r.search.bottom() + 22.0 + small + 12.0;
+        canvas.text(
+            "No applications installed",
+            l.launcher.x + pad,
+            y,
+            theme.typography.size(1),
             p.text,
             Weight::Medium,
         );
-        cx += w + 10.0;
+        canvas.text(
+            "Install software with Software, or add a desktop entry to start it here.",
+            l.launcher.x + pad,
+            y + theme.typography.size(1) + 10.0,
+            small,
+            p.text_secondary,
+            Weight::Regular,
+        );
+    } else {
+        let y = r.search.bottom() + 22.0;
+        canvas.text(
+            "Pinned",
+            l.launcher.x + pad,
+            y,
+            small,
+            p.text_secondary,
+            Weight::Medium,
+        );
+        for (index, (entry, tile)) in apps.iter().zip(r.tiles.iter()).enumerate() {
+            let hovered = view.hover_tile == Some(index);
+            let fill = if hovered {
+                p.elevated.with_alpha(200)
+            } else {
+                p.elevated.with_alpha(140)
+            };
+            canvas.fill_rect(*tile, fill, theme.radius);
+            if view.selected == Some(index) {
+                canvas.stroke_rect(*tile, p.accent, theme.radius, 2.0);
+            }
+            canvas.icon(
+                system_icons::app_icon(&entry.app_id),
+                Rect::new(tile.center_x() - 13.0, tile.y + 16.0, 26.0, 26.0),
+                p.text,
+            );
+            let name = if entry.name.len() > 14 {
+                format!("{}...", &entry.name[..12])
+            } else {
+                entry.name.clone()
+            };
+            let nw = canvas.text_width(&name, small, Weight::Regular);
+            canvas.text(
+                &name,
+                tile.center_x() - nw / 2.0,
+                tile.y + 52.0,
+                small,
+                p.text,
+                Weight::Regular,
+            );
+            let cw = canvas.text_width(&entry.category, theme.typography.size(-2), Weight::Regular);
+            canvas.text(
+                &entry.category,
+                tile.center_x() - cw / 2.0,
+                tile.y + 68.0,
+                theme.typography.size(-2),
+                p.text_secondary,
+                Weight::Regular,
+            );
+        }
+    }
+
+    // Categories, from the applications on screen.
+    let mut categories: Vec<&str> = apps.iter().map(|a| a.category.as_str()).collect();
+    categories.sort_unstable();
+    categories.dedup();
+    let cat_y = r
+        .tiles
+        .last()
+        .map_or(r.search.bottom() + 22.0, |t| t.bottom())
+        + 26.0;
+    if !categories.is_empty() {
+        canvas.text(
+            "Categories",
+            l.launcher.x + pad,
+            cat_y,
+            small,
+            p.text_secondary,
+            Weight::Medium,
+        );
+        let mut cx = l.launcher.x + pad;
+        for category in &categories {
+            let w = canvas.text_width(category, small, Weight::Regular) + 28.0;
+            let chip = Rect::new(cx, cat_y + small + 12.0, w, 28.0);
+            canvas.fill_rect(chip, p.elevated.with_alpha(150), 14.0);
+            canvas.text_centred(
+                category,
+                chip,
+                theme.typography.size(-2),
+                p.text,
+                Weight::Medium,
+            );
+            cx += w + 10.0;
+        }
     }
 
     // Footer with the active theme and layout names.
@@ -570,8 +784,56 @@ pub fn render_launcher(
         p.text_secondary,
         Weight::Regular,
     );
-    let power = Rect::new(l.launcher.right() - pad - 28.0, footer - 24.0, 24.0, 24.0);
-    canvas.icon("power", power, p.text_secondary);
+    canvas.icon("power", r.power, p.text_secondary);
+}
+
+/// Draw the desktop: wallpaper, widget, notification, dock and panel.
+pub fn render_desktop(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    settings: &Settings,
+    model: &ShellModel,
+) -> DesktopLayout {
+    let screen = (canvas.width() as f32, canvas.height() as f32);
+    let l = layout(screen.0, screen.1, settings, model);
+    paint_wallpaper_region(canvas, theme, screen);
+    paint_widget(canvas, theme, settings, model, &l);
+    paint_notification(canvas, theme, model, &l);
+    paint_dock(canvas, theme, settings, model, &l, &Hover::default());
+    paint_panel(canvas, theme, settings, model, &l, &Hover::default());
+    l
+}
+
+/// Draw the application launcher over a dimmed desktop.
+pub fn render_launcher(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    settings: &Settings,
+    model: &ShellModel,
+) -> DesktopLayout {
+    render_launcher_with(canvas, theme, settings, model, 1.0)
+}
+
+/// The same, with an opening animation.
+pub fn render_launcher_with(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    settings: &Settings,
+    model: &ShellModel,
+    progress: f32,
+) -> DesktopLayout {
+    let screen = (canvas.width() as f32, canvas.height() as f32);
+    let l = layout(screen.0, screen.1, settings, model);
+    paint_wallpaper_region(canvas, theme, screen);
+    paint_widget(canvas, theme, settings, model, &l);
+    paint_notification(canvas, theme, model, &l);
+    paint_dock(canvas, theme, settings, model, &l, &Hover::default());
+    paint_panel(canvas, theme, settings, model, &l, &Hover::default());
+    let view = LauncherView {
+        progress,
+        ..LauncherView::default()
+    };
+    paint_launcher(canvas, theme, settings, &model.apps, &l, &view);
     l
 }
 
@@ -727,5 +989,140 @@ mod tests {
         render_launcher(&mut launch, &theme, &s, &m);
         let sum = |c: &Canvas| -> u64 { c.pixmap().data().iter().map(|b| u64::from(*b)).sum() };
         assert!(sum(&launch) < sum(&desk), "launcher must dim the desktop");
+    }
+
+    #[test]
+    fn a_component_can_be_painted_alone_on_a_surface_canvas() {
+        // A session host paints one component on a small canvas whose origin is
+        // moved to the surface position. The result must show the component and
+        // must follow the theme.
+        let s = Settings::default();
+        let theme = s.theme(true);
+        let m = model();
+        let (w, h) = (960.0_f32, 540.0_f32);
+        let l = layout(w, h, &s, &m);
+
+        let paint = |theme: &Theme| -> Vec<u8> {
+            let mut surface = Canvas::new(l.panel.w as u32, l.panel.h as u32);
+            surface.set_origin(-l.panel.x, -l.panel.y);
+            paint_wallpaper_region(&mut surface, theme, (w, h));
+            paint_panel(&mut surface, theme, &s, &m, &l, &Hover::default());
+            surface.pixmap().data().to_vec()
+        };
+
+        let base = paint(&theme);
+        assert!(base.chunks(4).any(|px| px[3] > 0), "empty panel surface");
+
+        let mut other = s.clone();
+        other.appearance.accent = Rgba::rgb(0x35, 0xC9, 0x8A);
+        assert_ne!(base, paint(&other.theme(true)), "panel ignored the theme");
+    }
+
+    #[test]
+    fn the_launcher_draws_an_empty_state_without_applications() {
+        let mut s = Settings::default();
+        s.desktop.launcher.show_categories = false;
+        let theme = s.theme(true);
+        let mut m = model();
+        m.apps.clear();
+        let mut empty = Canvas::new(800, 600);
+        render_launcher(&mut empty, &theme, &s, &m);
+        let mut full = Canvas::new(800, 600);
+        render_launcher(&mut full, &theme, &s, &model());
+        assert_ne!(empty.pixmap().data(), full.pixmap().data());
+    }
+
+    #[test]
+    fn a_partial_launcher_animation_is_drawn_dimmer() {
+        let s = Settings::default();
+        let theme = s.theme(true);
+        let m = model();
+        let mut early = Canvas::new(600, 400);
+        let mut done = Canvas::new(600, 400);
+        render_launcher_with(&mut early, &theme, &s, &m, 0.0);
+        render_launcher_with(&mut done, &theme, &s, &m, 1.0);
+        let sum = |c: &Canvas| -> u64 { c.pixmap().data().iter().map(|b| u64::from(*b)).sum() };
+        // At zero progress nothing of the launcher is drawn at all.
+        assert!(sum(&early) > sum(&done));
+    }
+
+    #[test]
+    fn typed_query_and_selection_change_the_launcher() {
+        let s = Settings::default();
+        let theme = s.theme(true);
+        let m = model();
+        let l = layout(800.0, 600.0, &s, &m);
+        let paint = |view: &LauncherView| -> Vec<u8> {
+            let mut c = Canvas::new(800, 600);
+            paint_wallpaper(&mut c, &theme);
+            paint_launcher(&mut c, &theme, &s, &m.apps, &l, view);
+            c.pixmap().data().to_vec()
+        };
+        let plain = paint(&LauncherView::default());
+        let typed = paint(&LauncherView {
+            query: "term",
+            ..LauncherView::default()
+        });
+        let selected = paint(&LauncherView {
+            selected: Some(2),
+            ..LauncherView::default()
+        });
+        let hovered = paint(&LauncherView {
+            hover_tile: Some(0),
+            ..LauncherView::default()
+        });
+        assert_ne!(plain, typed, "the query was not drawn");
+        assert_ne!(plain, selected, "the selection was not drawn");
+        assert_ne!(plain, hovered, "the hover was not drawn");
+    }
+
+    #[test]
+    fn the_dock_follows_the_pinned_order() {
+        let mut s = Settings::default();
+        s.desktop.dock.pinned = vec!["org.cmplx.Terminal".into(), "org.cmplx.Files".into()];
+        let m = model();
+        let order = pinned_apps(&s, &m)
+            .iter()
+            .map(|a| a.app_id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(order, vec!["org.cmplx.Terminal", "org.cmplx.Files"]);
+        let l = layout(1920.0, 1080.0, &s, &m);
+        assert_eq!(l.dock_icons.len(), 2);
+    }
+
+    #[test]
+    fn an_empty_search_result_list_draws_the_empty_state() {
+        let s = Settings::default();
+        let theme = s.theme(true);
+        let m = model();
+        let l = layout(800.0, 600.0, &s, &m);
+        let mut full = Canvas::new(800, 600);
+        let mut none = Canvas::new(800, 600);
+        paint_wallpaper(&mut full, &theme);
+        paint_wallpaper(&mut none, &theme);
+        paint_launcher(&mut full, &theme, &s, &m.apps, &l, &LauncherView::default());
+        paint_launcher(&mut none, &theme, &s, &[], &l, &LauncherView::default());
+        assert_ne!(full.pixmap().data(), none.pixmap().data());
+    }
+
+    #[test]
+    fn a_hovered_panel_button_is_drawn_differently() {
+        let s = Settings::default();
+        let theme = s.theme(true);
+        let m = model();
+        let l = layout(960.0, 540.0, &s, &m);
+        let paint = |hover: &Hover| -> Vec<u8> {
+            let mut c = Canvas::new(960, 540);
+            paint_wallpaper(&mut c, &theme);
+            paint_panel(&mut c, &theme, &s, &m, &l, hover);
+            c.pixmap().data().to_vec()
+        };
+        assert_ne!(
+            paint(&Hover::default()),
+            paint(&Hover {
+                panel_launcher: true,
+                ..Hover::default()
+            })
+        );
     }
 }

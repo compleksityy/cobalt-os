@@ -1,6 +1,6 @@
 [package]
 name = "welcome"
-description = "cmplx-os first-run Welcome application"
+description = "Cobalt OS first-run Welcome application"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

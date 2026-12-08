@@ -1,6 +1,6 @@
 [package]
 name = "system-theme"
-description = "Shared design tokens, palettes and glass parameters for cmplx-os"
+description = "Shared design tokens, palettes and glass parameters for Cobalt OS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -9,10 +9,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use system_anim::MotionSettings;
 use system_theme::{GlassParams, GlassPreset, Rgba, Theme, ThemeMode, Typography};
 
 /// Bumped when a migration is needed.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// 2 adds the `motion` section. An older file still loads, because every
+/// section has a default.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Errors from loading or saving settings.
 #[derive(Debug, thiserror::Error)]
@@ -216,7 +220,7 @@ impl Default for AppearanceSettings {
             glass: GlassParams::default(),
             typography: Typography::default(),
             wallpaper: WallpaperSettings::default(),
-            cursor_theme: "cmplx".into(),
+            cursor_theme: "cobalt".into(),
             cursor_size: 24,
             icon_theme: "lucide".into(),
         }
@@ -411,6 +415,9 @@ pub struct Settings {
     pub desktop: DesktopSettings,
     pub gaming: GamingSettings,
     pub accessibility: AccessibilitySettings,
+    /// Animation speed, intensity and per-category switches. The shell reads it
+    /// on every frame, so a change applies without a restart.
+    pub motion: MotionSettings,
     pub privacy: PrivacySettings,
     pub updates: UpdateSettings,
 }
@@ -423,6 +430,7 @@ impl Default for Settings {
             desktop: DesktopSettings::default(),
             gaming: GamingSettings::default(),
             accessibility: AccessibilitySettings::default(),
+            motion: MotionSettings::default(),
             privacy: PrivacySettings::default(),
             updates: UpdateSettings::default(),
         }
@@ -503,9 +511,13 @@ impl Settings {
 
         self.accessibility.text_scale = self.accessibility.text_scale.clamp(0.8, 2.0);
         self.updates.keep_deployments = self.updates.keep_deployments.clamp(1, 10);
+        self.motion = self.motion.clone().clamped();
 
         // Accessibility overrides win over decorative settings.
         self.appearance.typography.scale = self.accessibility.text_scale;
+        if self.accessibility.reduced_motion {
+            self.motion.reduced_motion = true;
+        }
         if self.accessibility.reduce_transparency {
             self.appearance.glass.transparency = 0.0;
             self.appearance.glass.blur_radius = 0.0;
@@ -593,13 +605,13 @@ impl SettingsStore {
         Self { path: path.into() }
     }
 
-    /// The default location: `$XDG_CONFIG_HOME/cmplx-os/settings.toml`.
+    /// The default location: `$XDG_CONFIG_HOME/cobalt-os/settings.toml`.
     pub fn default_location() -> Self {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| PathBuf::from("."));
-        Self::new(base.join("cmplx-os").join("settings.toml"))
+        Self::new(base.join("cobalt-os").join("settings.toml"))
     }
 
     pub fn path(&self) -> &Path {
@@ -799,6 +811,37 @@ keep_deployments = 0
         let store = SettingsStore::new(&path);
         // A corrupt file must not stop the user from logging in.
         assert_eq!(store.load().unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn a_file_without_a_motion_section_still_loads() {
+        // Version 1 files have no [motion] table. They must keep working.
+        let text = "schema_version = 1\n[appearance]\nmode = \"light\"\n";
+        let s = parse(text);
+        assert_eq!(s.schema_version, SCHEMA_VERSION);
+        assert_eq!(s.appearance.mode, ThemeMode::Light);
+        assert_eq!(s.motion, MotionSettings::default());
+    }
+
+    #[test]
+    fn reduced_motion_wins_over_the_motion_section() {
+        let mut s = Settings::default();
+        s.motion.reduced_motion = false;
+        s.accessibility.reduced_motion = true;
+        let s = s.clamped();
+        assert!(s.motion.reduced_motion);
+        assert_eq!(
+            s.motion
+                .duration(200, system_anim::MotionCategory::Launcher),
+            None
+        );
+    }
+
+    #[test]
+    fn motion_values_are_clamped() {
+        let s = parse("[motion]\nspeed = 99.0\nintensity = -2.0\n");
+        assert_eq!(s.motion.speed, 3.0);
+        assert_eq!(s.motion.intensity, 0.0);
     }
 
     #[test]

@@ -1,0 +1,29 @@
+[package]
+name = "appearance"
+description = "Cobalt OS Appearance: the first GTK 4 settings application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "appearance"
+path = "src/lib.rs"
+
+[[bin]]
+name = "appearance"
+path = "src/main.rs"
+
+[dependencies]
+system-theme.workspace = true
+system-config.workspace = true
+system-anim.workspace = true
+
+# GTK 4 and libadwaita are the application toolkit on Linux. The settings model
+# in `lib.rs` is portable, so the behaviour is tested on any machine.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = "0.11"
+libadwaita = "0.9"
+
+[dev-dependencies]
+tempfile = "3"

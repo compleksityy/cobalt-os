@@ -1,4 +1,4 @@
-//! Shared design tokens for cmplx-os.
+//! Shared design tokens for Cobalt OS.
 //!
 //! Every application reads colours, type and glass parameters from this crate.
 //! Applications must not hardcode colours. A token set is a [`Theme`].
@@ -540,7 +540,7 @@ impl Theme {
             ResolvedMode::Light => Palette::light(),
         };
         Self {
-            name: "cmplx".to_string(),
+            name: "Cobalt".to_string(),
             mode,
             palette: base.with_accent(accent, mode),
             glass: preset.params_in(mode),

@@ -1,4 +1,4 @@
-//! A small software renderer for cmplx-os surfaces.
+//! A small software renderer for Cobalt OS surfaces.
 //!
 //! This renderer draws the real design system — glass, blur, borders,
 //! highlights and type — into an RGBA pixmap. It is what the session shell uses
@@ -24,7 +24,7 @@ pub enum Weight {
 }
 
 /// A rectangle in logical pixels.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -153,6 +153,7 @@ pub fn round_rect_path(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
 pub struct Canvas {
     pixmap: Pixmap,
     scale: f32,
+    origin: (f32, f32),
 }
 
 impl Canvas {
@@ -160,6 +161,7 @@ impl Canvas {
         Self {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("valid pixmap size"),
             scale: 1.0,
+            origin: (0.0, 0.0),
         }
     }
 
@@ -168,6 +170,41 @@ impl Canvas {
         let mut c = Self::new(width, height);
         c.scale = scale.clamp(0.5, 4.0);
         c
+    }
+
+    /// Move the drawing origin.
+    ///
+    /// A surface that sits at `(x, y)` on the screen is drawn into a canvas of
+    /// its own size with the origin set to `(-x, -y)`. Every logical coordinate
+    /// stays in screen space, so the same scene code draws a full desktop and a
+    /// single panel without a second layout pass.
+    pub fn set_origin(&mut self, x: f32, y: f32) {
+        self.origin = (x, y);
+    }
+
+    pub fn origin(&self) -> (f32, f32) {
+        self.origin
+    }
+
+    fn shift(&self, r: Rect) -> Rect {
+        Rect::new(r.x + self.origin.0, r.y + self.origin.1, r.w, r.h)
+    }
+
+    /// Build a canvas from premultiplied RGBA bytes, for a surface that was
+    /// rendered earlier or received from another process.
+    pub fn from_rgba8(width: u32, height: u32, scale: f32, data: &[u8]) -> Option<Self> {
+        let mut canvas = Self::with_scale(width, height, scale);
+        let dst = canvas.pixmap.data_mut();
+        if data.len() != dst.len() {
+            return None;
+        }
+        dst.copy_from_slice(data);
+        Some(canvas)
+    }
+
+    /// The device pixel ratio this canvas was built with.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     pub fn width(&self) -> u32 {
@@ -191,22 +228,30 @@ impl Canvas {
         self.pixmap.save_png(path).map_err(|e| e.to_string())
     }
 
-    /// Fill the whole canvas with a vertical gradient, row by row.
-    pub fn fill_vertical(&mut self, top: Rgba, bottom: Rgba) {
-        let h = self.height();
-        let w = self.width();
-        for y in 0..h {
-            let t = y as f32 / (h.max(2) - 1) as f32;
+    /// Fill a rectangle with a vertical gradient, row by row.
+    ///
+    /// The gradient spans `rect` in logical coordinates, so a surface that shows
+    /// part of a larger backdrop gets the matching part of the gradient.
+    pub fn fill_vertical_in(&mut self, rect: Rect, top: Rgba, bottom: Rgba) {
+        let rows = rect.h.max(1.0).round().max(1.0) as u32;
+        for i in 0..rows {
+            let t = i as f32 / (rows.max(2) - 1) as f32;
             self.fill_rect(
-                Rect::new(0.0, y as f32, w as f32, 1.0),
+                Rect::new(rect.x, rect.y + i as f32, rect.w, 1.0),
                 top.mix(bottom, t),
                 0.0,
             );
         }
     }
 
+    /// Fill the whole canvas with a vertical gradient, row by row.
+    pub fn fill_vertical(&mut self, top: Rgba, bottom: Rgba) {
+        let rect = Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32);
+        self.fill_vertical_in(rect, top, bottom);
+    }
+
     pub fn fill_rect(&mut self, rect: Rect, c: Rgba, radius: f32) {
-        let Some(path) = round_rect_path(rect, radius) else {
+        let Some(path) = round_rect_path(self.shift(rect), radius) else {
             return;
         };
         let mut paint = Paint::default();
@@ -222,7 +267,7 @@ impl Canvas {
     }
 
     pub fn stroke_rect(&mut self, rect: Rect, c: Rgba, radius: f32, width: f32) {
-        let Some(path) = round_rect_path(rect, radius) else {
+        let Some(path) = round_rect_path(self.shift(rect), radius) else {
             return;
         };
         let mut paint = Paint::default();
@@ -241,6 +286,7 @@ impl Canvas {
         if r <= 0.0 {
             return;
         }
+        let (cx, cy) = (cx + self.origin.0, cy + self.origin.1);
         let mut pb = PathBuilder::new();
         pb.push_circle(cx, cy, r);
         if let Some(path) = pb.finish() {
@@ -262,6 +308,7 @@ impl Canvas {
         if radius_px < 0.5 {
             return;
         }
+        let rect = self.shift(rect);
         let x0 = rect.x.floor().max(0.0) as usize;
         let y0 = rect.y.floor().max(0.0) as usize;
         let x1 = (rect.right().ceil() as usize).min(self.width() as usize);
@@ -401,6 +448,8 @@ impl Canvas {
         let Ok(font) = FontRef::try_from_slice(bytes) else {
             return 0.0;
         };
+        let x = x + self.origin.0;
+        let y_top = y_top + self.origin.1;
         let px = size_px * self.scale;
         let scaled = font.as_scaled(PxScale::from(px));
         let baseline = y_top * self.scale + scaled.ascent();
@@ -491,8 +540,8 @@ impl Canvas {
         let Some(icon) = system_icons::render(name, px, c) else {
             return false;
         };
-        let ox = (rect.center_x() - size / 2.0) * self.scale;
-        let oy = (rect.center_y() - size / 2.0) * self.scale;
+        let ox = (rect.center_x() - size / 2.0 + self.origin.0) * self.scale;
+        let oy = (rect.center_y() - size / 2.0 + self.origin.1) * self.scale;
         let src = icon.data();
         let sw = icon.width() as usize;
         let sh = icon.height() as usize;
@@ -681,6 +730,45 @@ mod tests {
         let before: Vec<u8> = c.pixmap().data().to_vec();
         c.glass(Rect::new(8.0, 8.0, 48.0, 48.0), &t);
         assert_ne!(c.pixmap().data(), before.as_slice());
+    }
+
+    #[test]
+    fn the_origin_moves_drawing_to_the_surface_position() {
+        let mut c = Canvas::new(20, 10);
+        c.set_origin(-100.0, -50.0);
+        assert_eq!(c.origin(), (-100.0, -50.0));
+        c.fill_rect(
+            Rect::new(100.0, 50.0, 20.0, 10.0),
+            Rgba::rgb(255, 0, 0),
+            0.0,
+        );
+        assert_eq!(opaque_pixel(&c, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(opaque_pixel(&c, 19, 9), [255, 0, 0, 255]);
+        // A pixel just outside the screen rect stays clear.
+        c.fill_rect(Rect::new(20.0, 60.0, 4.0, 4.0), Rgba::rgb(0, 255, 0), 0.0);
+        assert_eq!(opaque_pixel(&c, 0, 9)[1], 0);
+    }
+
+    #[test]
+    fn a_gradient_inside_a_rect_follows_the_rect() {
+        let mut c = Canvas::new(16, 32);
+        c.fill_vertical_in(
+            Rect::new(0.0, 0.0, 16.0, 32.0),
+            Rgba::rgb(0, 0, 0),
+            Rgba::rgb(255, 255, 255),
+        );
+        assert_eq!(opaque_pixel(&c, 8, 0)[0], 0);
+        assert_eq!(opaque_pixel(&c, 8, 31)[0], 255);
+    }
+
+    #[test]
+    fn a_canvas_can_be_built_from_bytes() {
+        let mut c = Canvas::new(4, 4);
+        c.fill_rect(Rect::new(0.0, 0.0, 4.0, 4.0), Rgba::rgb(9, 8, 7), 0.0);
+        let bytes = c.pixmap().data().to_vec();
+        let back = Canvas::from_rgba8(4, 4, 1.0, &bytes).expect("valid bytes");
+        assert_eq!(back.pixmap().data(), c.pixmap().data());
+        assert!(Canvas::from_rgba8(4, 4, 1.0, &bytes[..10]).is_none());
     }
 
     #[test]

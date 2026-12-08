@@ -1,6 +1,6 @@
 [package]
 name = "system-icons"
-description = "Lucide icon registry and rasterisation for cmplx-os"
+description = "Lucide icon registry and rasterisation for Cobalt OS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

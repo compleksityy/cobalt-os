@@ -1,0 +1,14 @@
+[package]
+name = "system-wayland"
+description = "Cobalt OS desktop surface plan: roles, layers, anchors and compositor capabilities"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+system-config.workspace = true
+system-ui.workspace = true
+shell.workspace = true
+serde.workspace = true
+thiserror.workspace = true

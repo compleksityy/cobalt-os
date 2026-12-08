@@ -1,4 +1,4 @@
-//! Shared motion engine for cmplx-os.
+//! Shared motion engine for Cobalt OS.
 //!
 //! Animations are presentation only. Every animation can be disabled, sped up
 //! or slowed down, and reduced-motion turns any animation into an instant

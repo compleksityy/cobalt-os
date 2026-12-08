@@ -1,6 +1,6 @@
 [package]
 name = "system-ui"
-description = "Software renderer for cmplx-os surfaces: glass, blur, type and icons"
+description = "Software renderer for Cobalt OS surfaces: glass, blur, type and icons"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

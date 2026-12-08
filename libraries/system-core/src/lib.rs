@@ -280,6 +280,39 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// A clock and a date for a Unix timestamp, in UTC.
+///
+/// The session sends local time; this is the fallback for a machine that has no
+/// time zone database, and it keeps the date arithmetic in one tested place.
+pub fn format_utc(seconds_since_epoch: u64) -> (String, String) {
+    let days = seconds_since_epoch / 86_400;
+    let minutes_of_day = (seconds_since_epoch % 86_400) / 60;
+    let clock = format!("{:02}:{:02}", minutes_of_day / 60, minutes_of_day % 60);
+    // Days since 1970-01-01 to a civil date, by the standard era algorithm.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let weekdays = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let date = format!(
+        "{} {} {} {}",
+        weekdays[(days % 7) as usize],
+        d,
+        months[(m - 1) as usize],
+        year
+    );
+    (clock, date)
+}
+
 /// Human-readable duration.
 pub fn format_uptime(seconds: u64) -> String {
     let days = seconds / 86_400;
@@ -550,6 +583,19 @@ MemFree:         8192000 kB
 MemAvailable:   24576000 kB
 SwapTotal:       8388608 kB
 ";
+
+    #[test]
+    fn utc_time_and_date_are_formatted() {
+        assert_eq!(
+            format_utc(0),
+            ("00:00".to_string(), "Thu 1 Jan 1970".to_string())
+        );
+        // 2026-12-08T21:42:00Z, checked against `date -u`.
+        assert_eq!(
+            format_utc(1_796_766_120),
+            ("21:42".to_string(), "Tue 8 Dec 2026".to_string())
+        );
+    }
 
     #[test]
     fn reads_cpu_model_and_count() {
