@@ -1,0 +1,19 @@
+[package]
+name = "shell"
+description = "cmplx-os desktop session shell: panel, dock and launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "desktop-shell"
+path = "src/main.rs"
+
+[dependencies]
+system-theme.workspace = true
+system-config.workspace = true
+system-icons.workspace = true
+system-ui.workspace = true
+system-core.workspace = true
+serde_json.workspace = true

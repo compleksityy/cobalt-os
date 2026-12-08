@@ -1,0 +1,13 @@
+[package]
+name = "system-core"
+description = "Hardware and system information that reports unsupported readings honestly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

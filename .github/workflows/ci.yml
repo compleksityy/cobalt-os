@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Build, lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Release build
+        run: cargo build --workspace --release
+
+  preview:
+    name: Render desktop previews
+    runs-on: ubuntu-latest
+    needs: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Render
+        run: |
+          cargo run --release -p shell -- \
+            --out out/desktop.png --launcher-out out/launcher.png --json out/layout.json
+          cargo run --release -p shell -- --out out/desktop-light.png --mode light --preset clear
+          cargo run --release -p welcome -- --out out/welcome.png
+
+      - name: Upload previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-preview
+          path: out/
+          if-no-files-found: error
+
+  image:
+    name: Build the bootc image
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image is large and needs a registry to be useful, so this job only
+      # proves that the Containerfile builds. It does not publish anything.
+      - name: Build image
+        run: podman build -f os/image/Containerfile -t cmplx-os:ci .
+
+      - name: Lint the image
+        run: podman run --rm cmplx-os:ci bootc container lint

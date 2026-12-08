@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "libraries/system-theme",
+    "libraries/system-config",
+    "libraries/system-anim",
+    "libraries/system-icons",
+    "libraries/system-core",
+    "libraries/system-ui",
+    "desktop/shell",
+    "applications/welcome",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/cmplx-os/cmplx-os"
+
+[workspace.dependencies]
+system-theme = { path = "libraries/system-theme" }
+system-config = { path = "libraries/system-config" }
+system-icons = { path = "libraries/system-icons" }
+system-core = { path = "libraries/system-core" }
+system-ui = { path = "libraries/system-ui" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+tiny-skia = { version = "0.11", features = ["png-format"] }
+resvg = "0.45"
+ab_glyph = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,12 @@
+[package]
+name = "system-icons"
+description = "Lucide icon registry and rasterisation for cmplx-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+system-theme.workspace = true
+tiny-skia.workspace = true
+resvg.workspace = true

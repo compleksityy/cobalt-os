@@ -1,0 +1,10 @@
+[package]
+name = "system-anim"
+description = "Shared motion engine: easing, springs, timing and reduced-motion policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true

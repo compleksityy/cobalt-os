@@ -1,0 +1,18 @@
+[package]
+name = "welcome"
+description = "cmplx-os first-run Welcome application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "welcome"
+path = "src/main.rs"
+
+[dependencies]
+system-theme.workspace = true
+system-config.workspace = true
+system-ui.workspace = true
+system-icons.workspace = true
+system-core.workspace = true

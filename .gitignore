@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+*.swp
+.DS_Store
+*.png
+!docs/screenshots/*.png
+.env
+.env.*
+!.env.example
+/out

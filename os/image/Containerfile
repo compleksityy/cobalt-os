@@ -1,0 +1,72 @@
+# cmplx-os image definition.
+#
+# Base: Fedora bootc. The image is the operating system: it is built once,
+# versioned and deployed atomically. Normal applications come from Flatpak; the
+# user never has to modify this image to install software.
+#
+# Build (on a Fedora host with podman):
+#   podman build -f os/image/Containerfile -t cmplx-os:dev .
+# Check:
+#   podman run --rm cmplx-os:dev bootc container lint
+# Install to a disk (run from the image itself, privileged):
+#   podman run --rm --privileged --pid=host -v /dev:/dev \
+#     -v /var/lib/containers/storage:/var/lib/containers/storage \
+#     cmplx-os:dev bootc install to-disk --target-imgref cmplx-os:dev /dev/nvme0n1
+#
+# NOTE: this file has never been built. Package names are Fedora names, but the
+# list is unverified. See docs/known-issues.md.
+
+ARG BASE=quay.io/fedora/fedora-bootc:45
+
+# ---- Build the Rust session components ----
+FROM registry.fedoraproject.org/fedora:latest AS rust-build
+RUN dnf install -y cargo rust gcc pkgconf-pkg-config && dnf clean all
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml /src/
+COPY libraries /src/libraries
+COPY desktop /src/desktop
+COPY applications /src/applications
+COPY assets /src/assets
+RUN cargo build --release -p shell -p welcome \
+    && install -Dm755 target/release/desktop-shell /out/usr/libexec/cmplx-os/desktop-shell \
+    && install -Dm755 target/release/welcome /out/usr/bin/cmplx-welcome
+
+# ---- Final image ----
+FROM ${BASE}
+
+LABEL org.opencontainers.image.title="cmplx-os" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.description="Open-source gaming desktop built on Fedora"
+
+# Graphics, audio, network and application delivery.
+# No custom kernel, no custom package manager: these are upstream components.
+RUN dnf install -y \
+        mesa-dri-drivers \
+        mesa-vulkan-drivers \
+        pipewire \
+        pipewire-pulseaudio \
+        wireplumber \
+        NetworkManager \
+        NetworkManager-wifi \
+        flatpak \
+        gamescope \
+        mangohud \
+        gamemode \
+        fontconfig \
+        xdg-desktop-portal \
+        xdg-desktop-portal-gtk \
+    && dnf clean all
+
+# Application catalogues. Both remotes are official upstream endpoints.
+RUN flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo \
+    && flatpak remote-add --system --if-not-exists artcraft-oci https://getartcraft.com/artcraft-oci.flatpakrepo
+
+# Session components built above.
+COPY --from=rust-build /out/ /
+
+COPY os/configs/sysusers/cmplx.conf /usr/lib/sysusers.d/cmplx.conf
+
+# No accounts, no passwords and no keys are baked into this image. The user is
+# created by the setup flow on first boot.
+
+RUN bootc container lint

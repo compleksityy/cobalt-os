@@ -1,0 +1,16 @@
+[package]
+name = "system-ui"
+description = "Software renderer for cmplx-os surfaces: glass, blur, type and icons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+system-theme.workspace = true
+system-icons.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

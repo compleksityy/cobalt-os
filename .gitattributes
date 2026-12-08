@@ -1,0 +1,8 @@
+# Keep text files with LF endings in the repository. The image build runs on
+# Fedora, where a CRLF shell script fails.
+* text=auto eol=lf
+
+*.png binary
+*.ttf binary
+*.svg text eol=lf
+*.sh text eol=lf
