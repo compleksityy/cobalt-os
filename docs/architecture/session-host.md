@@ -1,0 +1,159 @@
+# Session host
+
+The session host puts the Cobalt OS shell on a Wayland screen and turns input
+into desktop behaviour. It is `desktop/session-host`, built from the portable
+crates and a thin GTK 4 layer-shell backend.
+
+## Parts
+
+```text
++---------------------------------------------------------------+
+| cobalt-session (binary)                                        |
+|   settings file, application catalog, screen size, GTK main loop|
++---------------------------------------------------------------+
+| session::Session                                                |
+|   lifecycle, input routing, dirty surfaces, motion, settings    |
++----------------+----------------+----------------+--------------+
+| render::Scene  | launcher state | apps::Catalog  | input        |
+| one surface    | open/search/   | real .desktop  | pointer, key |
+| at a time      | select/launch  | entries        | hit testing  |
++----------------+----------------+----------------+--------------+
+| host::SurfaceHost  ->  HeadlessHost (PNG, tests, preview)      |
+|                    ->  gtk_host::GtkHost (live Wayland)        |
++---------------------------------------------------------------+
+| system-wayland: role, layer, anchors, margins, exclusive zone  |
+| shell + system-ui: the actual pixels                           |
++---------------------------------------------------------------+
+```
+
+Nothing in `session`, `render`, `launcher`, `apps` or `input` mentions Wayland,
+GTK or a compositor name. That is what makes the desktop testable on any machine
+and what makes a second backend possible.
+
+## Session startup
+
+1. `cobalt-session` parses its arguments and reads the settings file
+   (`$XDG_CONFIG_HOME/cobalt-os/settings.toml`). A missing file gives defaults; a
+   corrupt file gives defaults and a message. Nothing stops the user from logging
+   in because of a bad settings file.
+2. It builds the application catalog from the XDG application directories. Only
+   entries with a real command are marked launchable.
+3. It creates the host. On Linux that is `GtkHost`; anywhere else, or with
+   `--headless`, it is `HeadlessHost`.
+4. `Session::start` asks the host for the compositor capabilities. Without
+   `zwlr_layer_shell_v1` the session stops with a reason instead of drawing into
+   nothing.
+5. `system-wayland::surface_specs` turns the shell layout into one surface plan
+   per component. The host creates them.
+6. Every surface is marked dirty, drawn once and presented.
+
+## Surface management
+
+| Role | Layer | Anchors | Keyboard | Exclusive zone |
+|---|---|---|---|---|
+| Wallpaper | background | all four | none | 0 |
+| Widget | bottom | top-left | none | -1 |
+| Notification | overlay | top-left | none | -1 |
+| Panel | top | both ends of the long axis, plus its own edge | none | the panel thickness, 0 when auto-hidden |
+| Dock | top | left-top of its rectangle | none | 0 |
+| Launcher | overlay | all four | exclusive | 0 |
+
+Rules the plan follows:
+
+- A surface exists only when it has something to show. A hidden dock, a smaller
+  screen without room for the notification card, and a closed launcher create no
+  surface at all.
+- A panel reserves space at its edge, so windows do not sit under it. An
+  auto-hidden panel reserves nothing.
+- The launcher takes the keyboard exclusively while it is open, so typing goes to
+  the search field and not to an application behind it.
+- When a surface's geometry changes, the session destroys and recreates it rather
+  than remapping it (KWin layer-shell bug 503121).
+
+## Rendering flow
+
+Each surface is drawn on its own canvas:
+
+1. The canvas is the size of the surface, with the drawing origin moved to the
+   surface position (`Canvas::set_origin`).
+2. The wallpaper slice under that surface is drawn on it.
+3. The component is painted with the shared design system: glass, blur over the
+   real backdrop, hairline border, highlight, Geist text, Lucide icons.
+
+That is how a translucent panel gets real frosted glass: the blur is applied to
+the pixels that are actually behind it, not to an empty buffer. It also means the
+renderer needs no compositor cooperation and stays testable to the pixel.
+
+A surface is only redrawn when it is dirty. Input, a settings change, a clock
+minute and an animation step mark the surfaces they touch. `Session::render`
+returns how many surfaces it drew, so "unchanged surfaces are not redrawn" is a
+test, not a claim.
+
+## Input handling
+
+Pointer and key events are plain data (`input::PointerEvent`, `input::KeyEvent`).
+The GTK backend converts `GestureClick`, `EventControllerMotion`,
+`EventControllerScroll` and `EventControllerKey` events into them and pushes them
+into a queue; a 16 ms timer drains the queue, applies the events, ticks the
+animations and draws.
+
+- **Hit testing** goes launcher first (search field, tiles, then the backdrop),
+  then panel items, dock icons, notification and widget. It uses the same
+  `launcher_regions` the painter uses, so a click lands on the tile that was
+  drawn.
+- **Hover** is tracked per target and redraws only the surface it belongs to.
+- **Double click** is a second left press on the same target within 400 ms and
+  6 px.
+- **Keyboard**: Super toggles the launcher, Escape closes it, Enter or Space
+  activates the selection, Tab moves between the search field and the results,
+  arrow keys move by one item or one row, Home and End jump, Backspace and
+  printable characters edit the query, and typing returns focus to the search
+  field.
+- **Robustness**: a release without a press, a leave event, a surface that was
+  destroyed, and hundreds of repeated clicks are all handled without panicking
+  (there are tests for each).
+
+## Configuration propagation
+
+The settings file is the only channel.
+
+```text
+Appearance (GTK)  --writes-->  settings.toml  --mtime poll-->  Session::apply_settings
+                                                              -> theme tokens
+                                                              -> layout + surface plan
+                                                              -> dirty surfaces -> redraw
+```
+
+- `ConfigWatcher` polls the file's modification time and length four times a
+  second. No inotify handle, no D-Bus service, no second settings file.
+- `apply_settings` clamps the values, rebuilds the theme and the layout, recreates
+  only the surfaces whose geometry changed, and marks the rest dirty. The desktop
+  changes while the Appearance window is still open.
+- Applying identical settings does nothing, so a touch of an unrelated file does
+  not cost a repaint.
+
+## Compositor requirements
+
+- A Wayland session (`WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`).
+- `zwlr_layer_shell_v1` offered by the compositor.
+- GTK 4.14 or newer and libgtk4-layer-shell 1.0 or newer at runtime.
+- On Fedora 45: `dnf install gtk4 libadwaita gtk4-layer-shell` for the runtime and
+  `gtk4-devel libadwaita-devel gtk4-layer-shell-devel` to build.
+
+The host asks `libgtk4-layer-shell` whether the protocol is available; GTK does
+not expose the Wayland registry, so the session cannot list the missing globals
+individually. `system-wayland` does that check properly for any other backend.
+
+## Current limitations
+
+1. The GTK backend and the Appearance window have **never been compiled or run on
+   Linux**. Only the portable crates are built and tested. See
+   `docs/known-issues.md`.
+2. Surfaces are one pixel per logical pixel. There is no high-DPI buffer scale.
+3. The dock's auto-hide is a setting that the layout honours as "reserve no
+   space"; it does not slide in when the pointer touches the edge.
+4. The wallpaper is generated by the renderer. A photographic wallpaper cannot be
+   sampled behind the glass yet.
+5. Only the newest notification is shown. There is no D-Bus notification server
+   yet; the session shows its own notifications.
+6. Animations exist for the launcher only.

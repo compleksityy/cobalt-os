@@ -13,29 +13,39 @@ written.
 
 ## Phase 2: Fedora image — definition written, not built
 
-- `os/image/Containerfile` on `quay.io/fedora/fedora-bootc:45`.
+- `os/image/Containerfile` on `quay.io/fedora/fedora-bootc:45`. The tag is real:
+  Fedora 45 was released on 3 November 2026 and the bootc base image exists.
 - Flatpak remotes for Flathub and ArtCraft.
-- Next: build it, boot it in a VM, test `bootc upgrade` and `bootc rollback`.
+- The image now installs the session host, Appearance, and the GTK 4 runtime
+  libraries.
+- Next: build it on a Fedora host, boot it in a VM, test `bootc upgrade` and
+  `bootc rollback`.
+- Next: add a compositor and a login manager, and a session file in
+  `/usr/share/wayland-sessions`.
 - Next: decide the storage layout (Btrfs) and test it on real hardware.
 
-## Phase 3: Desktop prototype — partly done
+## Phase 3: Interactive desktop — core done, unverified on Fedora
 
-Done: tokens, icon set, glass renderer, panel, dock, launcher, notifications,
-layout engine, widget card, preview tool, tests.
+Done and tested: surface plan, session host, pointer and key input, launcher
+search and activation, application catalog, live settings reload, dirty-surface
+rendering, launcher animation, headless preview with measurements.
 
-Next:
+Not done:
 
-- A session host: connect the shell to a Wayland session and accept input.
-- Decide the compositor (see ADR-0007 open questions) and prove layer-shell
-  surfaces.
-- Animation: the motion engine exists, the shell does not animate yet.
+- **A Fedora development environment.** This is the blocking item. Nothing that
+  talks to Wayland has been compiled.
+- Real screenshots from a Wayland session.
+- Compositor measurements (input latency, idle cost, frame time) for ADR-0008.
+- Dock auto-hide animation, workspaces, window rules.
+- High-DPI buffers.
+- A D-Bus notification server.
 
-## Phase 4: Personalisation
+## Phase 4: Personalisation — started
 
-- Appearance application with live preview.
-- Font import and fontconfig integration.
-- Cursor and wallpaper management, per-monitor wallpapers.
-- Layout presets that apply at once and persist.
+- Appearance application with 28 controls: theme, accent, glass, typography,
+  icons, panel, dock, layout presets, motion, accessibility.
+- Next: live preview inside the window, wallpaper management, font import and
+  fontconfig integration, per-monitor wallpapers.
 
 ## Phase 5: System applications
 

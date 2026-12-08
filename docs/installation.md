@@ -1,16 +1,42 @@
 # Installation
 
-**There is nothing to install yet.** No image has been built and no installer
+**There is no installable image yet.** No image has been built and no installer
 exists. This page states the plan and the honest current state, so nobody
 downloads a file that does not work.
 
 ## Current state
 
-- No downloadable image.
-- No ISO.
-- The desktop shell can be drawn as a preview with `cargo run -p shell`
+- No downloadable image. No ISO.
+- The shell can be drawn as a preview with `cargo run -p shell` and the whole
+  desktop can be drawn surface by surface with
+  `cargo run -p session-host --bin cobalt-session -- --headless`
   (see `docs/development.md`).
-- The image definition is `os/image/Containerfile`. It is written but untested.
+- The image definition is `os/image/Containerfile`. It is written but never built.
+
+## Running the desktop today, without an image
+
+There is one supported way to see the desktop on a real screen in this stage: build
+and run the session host inside a normal Fedora Wayland session.
+
+```sh
+# On Fedora 45, inside a KWin (Plasma) or sway session
+sudo dnf install -y gtk4-devel libadwaita-devel gtk4-layer-shell-devel \
+    pkgconf-pkg-config gcc
+cargo build --release -p session-host -p appearance
+./target/release/cobalt-session
+```
+
+The session appears as a panel, a dock and a widget over the desktop of the
+compositor you are already running. Super or the Activities button opens the
+launcher. `./target/release/appearance` opens the settings window, and changes
+reach the panel and dock while it is open.
+
+Requirements: a Wayland session whose compositor implements
+`zwlr_layer_shell_v1`. KWin, sway, Hyprland, labwc, river, Wayfire and COSMIC do.
+GNOME does not; the session stops with a message that says so.
+
+**This has not been done yet.** The session host has never been compiled on
+Linux; see `docs/known-issues.md` item 1 for exactly what that means.
 
 ## Planned installation path
 
@@ -24,8 +50,8 @@ Run on a Fedora host with `podman`, with the target disk unmounted:
 ```sh
 podman run --rm --privileged --pid=host -v /dev:/dev \
   -v /var/lib/containers/storage:/var/lib/containers/storage \
-  quay.io/fedora/fedora-bootc:45 \
-  bootc install to-disk --target-imgref cmplx-os:dev /dev/nvme0n1
+  cobalt-os:dev \
+  bootc install to-disk --target-imgref cobalt-os:dev /dev/nvme0n1
 ```
 
 `bootc install to-disk` sets up a simple layout, an EFI system partition and the
@@ -44,18 +70,28 @@ filesystem, so this choice is ours and must be made before the first image.
 5. Install the image, then reboot into the deployment.
 6. First boot opens Welcome.
 
-Encryption, dual boot and recovery are part of the installer design. They are
-not implemented.
+Encryption, dual boot and recovery are part of the installer design. They are not
+implemented.
 
 ## First boot
 
-- A user session starts the shell.
+- A user session starts the compositor and, inside it, the Cobalt OS session host.
 - Welcome appears once and can be reopened from Software.
-- Applications are installed with Software, from Flathub and the ArtCraft
-  remote. The base image does not change.
+- Applications are installed with Software, from Flathub and the ArtCraft remote.
+  The base image does not change.
+
+The image does not install a compositor, a login manager or a session file yet, so
+"first boot" is a plan, not a behaviour.
 
 ## Updates and rollback
 
-Planned: `bootc upgrade` downloads a new deployment. The previous deployment
-stays bootable. `bootc rollback` switches back. The Updates application drives
-this through a Polkit-authorised service. Not implemented yet.
+Planned: `bootc upgrade` downloads a new deployment. The previous deployment stays
+bootable. `bootc rollback` switches back. The Updates application drives this
+through a Polkit-authorised service. Not implemented yet.
+
+## Migrating from 0.1
+
+The settings file moved from `cmplx-os/settings.toml` to
+`cobalt-os/settings.toml`. Nothing was released, so no migration is provided; a
+file in the old location is ignored. Version 1 settings documents still load, and
+the new `motion` section is filled with defaults.

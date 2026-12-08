@@ -109,10 +109,29 @@ user can inspect and send themselves.
 **Why.** This is a product rule. It also removes a whole class of secret
 management from the project: there is no project API key to protect.
 
+## ADR-0008: Layer-shell surfaces and a layer-shell host
+
+The full record, including the compositor comparison, is
+[ADR-0008](../decisions/ADR-0008-compositor-evaluation.md).
+
+**Decision.** The shell draws layer-shell surfaces through GTK 4 and
+`libgtk4-layer-shell`. The surface plan lives in the portable `system-wayland`
+crate. KWin (Plasma) is the first compositor to test against; no custom
+compositor is written in this stage. A compositor without
+`zwlr_layer_shell_v1` is refused with a reason.
+
+**Why.** A panel is not a window: it needs an anchor, a stacking layer, an
+exclusive zone and no taskbar entry. Layer shell is the protocol built for that
+and every major compositor except Mutter implements it.
+
+**Status.** The decision is implemented and unit-tested. It has not been verified
+on a running compositor; no measured latency or frame-time numbers exist yet, and
+ADR-0008 says so explicitly.
+
 ## Open questions
 
-- Compositor: extend KWin, or build on Smithay? Needs a prototype with the
-  shell, measured input latency and a working HDR/VRR story. Not decided.
-- Whether the shell draws its own surfaces or emits Wayland layer-shell
-  surfaces from a small Rust client. Both are viable; layer-shell is fewer
-  moving parts.
+- Final Cobalt OS session: a configured KWin session, or a compositor built on
+  Smithay? Needs measured input latency and a working HDR/VRR story. Not decided.
+- Identifier rename: application ids still use the old `org.cmplx.*` prefix. A
+  rename needs a reverse-DNS name and a settings migration for the pinned dock
+  list.

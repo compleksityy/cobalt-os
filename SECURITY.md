@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Send a private report to `security@cmplx-os.invalid` (placeholder: replace with
+Send a private report to `security@Cobalt OS.invalid` (placeholder: replace with
 the real address before the first public release) or use the private security
 advisory form on the GitHub repository.
 

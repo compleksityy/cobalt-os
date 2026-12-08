@@ -1,6 +1,6 @@
 # ArtCraft integration
 
-ArtCraft is the creative software ecosystem for cmplx-os. It is third-party
+ArtCraft is the creative software ecosystem for Cobalt OS. It is third-party
 software and is not modified, rebuilt or repackaged here.
 
 ## Verified facts
