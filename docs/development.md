@@ -9,10 +9,60 @@
   files, on Linux.
 - For the image only: `podman` on a Fedora host.
 
+## Verified Linux environment
+
+The live desktop was built and run on **Ubuntu 26.04.1 LTS inside WSL2** (16
+cores, 15 GiB). It is not Fedora, and the Fedora package list below stays
+unverified. What was installed with `apt`:
+
+```sh
+sudo apt install -y \
+    build-essential pkg-config \
+    libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev \
+    libwayland-dev wayland-protocols \
+    sway grim wtype wlrctl foot jq dbus-x11
+```
+
+Versions measured: GTK 4.22.4, libadwaita 1.9.1, libgtk4-layer-shell 1.3.0,
+sway 1.11. The Rust toolchain was `1.100.1` from `rustup`.
+
+### A headless sway session
+
+WSL2 has no GPU session and no input devices, so the test session used sway's
+headless backend with software rendering:
+
+```sh
+cat > ~/sway-test.conf <<'EOF'
+output HEADLESS-1 resolution 1600x900 bg #0b0f14 solid_color
+EOF
+
+WLR_BACKENDS=headless WLR_RENDERER=pixman \
+WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 \
+    sway --config ~/sway-test.conf &
+
+# WSLg already owns wayland-0, so take the newest socket sway created
+WAYLAND_DISPLAY=$(basename "$(ls -t /run/user/1000/wayland-* | grep -v lock | head -1)")
+GSK_RENDERER=cairo cobalt-session --width 1600 --height 900 &
+
+grim shot.png                      # a real capture of the compositor output
+wtype -s 300 'term'                # keyboard input (see the delay note below)
+cobalt-session --toggle            # control socket: open the launcher
+```
+
+Notes from the run:
+
+- `wtype` creates a new virtual keyboard for each call. The first key of a call
+  can be dropped before sway routes it, so give it `-s 300` (start delay).
+- `wlrctl pointer motion` connected but delivered no events to the session. The
+  seat reports `capabilities: 0` with no devices, because the headless backend
+  has none. Pointer input on a live surface is therefore unverified.
+- `GSK_RENDERER=cairo` keeps GTK on the same software path as the shell
+  renderer; without it GTK tries GL and fails in the headless backend.
+
 ## Fedora development environment
 
-The desktop must be developed and tested on Fedora. Windows is fine for the
-portable crates and the headless preview, but not for the session.
+The Fedora steps below are the target, not a verified recipe: no Fedora machine
+was available for this stage.
 
 ```sh
 # Fedora 45, as a normal user
@@ -53,9 +103,10 @@ Package names were checked against the Fedora 45 repositories:
 These three are declared under `[target.'cfg(target_os = "linux")'.dependencies]`,
 so every other platform still builds and tests the portable code.
 
-> **Status:** the Fedora environment above is documented and the package names are
-> verified, but this stage was developed on Windows only. The GTK code has not been
-> compiled. See `docs/known-issues.md`, item 1.
+> **Status:** the package names were checked against the Fedora 45 index, but this
+> list was not run on Fedora. The GTK code was compiled and run on Ubuntu 26.04
+> instead; see "Verified Linux environment" above. `docs/known-issues.md` item 1
+> lists what that does and does not prove.
 
 ## Build and test
 
@@ -80,6 +131,22 @@ cargo run -p session-host --bin cobalt-session
 What it does: creates the wallpaper, widget, notification, panel and dock
 surfaces, redraws them when the settings change, and opens the launcher on Super
 or on a click on the Activities button.
+
+A layer-shell panel cannot receive a global shortcut: only the focused client
+gets key events, and the panel is not focused. The compositor owns the shortcut
+and calls the session:
+
+```sh
+cobalt-session --toggle   # open the launcher, or close it
+cobalt-session --quit     # stop the session
+```
+
+The session listens on `$XDG_RUNTIME_DIR/cobalt-session.sock` with mode 0600 and
+answers `ok`. In sway:
+
+```text
+bindsym $mod+d exec cobalt-session --toggle
+```
 
 Below the surface:
 

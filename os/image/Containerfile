@@ -18,10 +18,9 @@
 # package index where the documentation claims a version. The list is still
 # unverified as a whole. See docs/known-issues.md.
 #
-# NOT IN THIS IMAGE YET: a Wayland compositor, a login manager and a session file
-# in /usr/share/wayland-sessions. Without them the session host has no desktop to
-# attach to. ADR-0008 chose KWin as the first compositor; the packages for it are
-# not added here because they were not verified on a Fedora host.
+# The image installs KWin, SDDM and a Wayland session file for Cobalt OS. That
+# session file has never run: there was no Fedora machine to try it on. The
+# desktop was verified on sway 1.11 instead (docs/decisions/ADR-0008).
 
 ARG BASE=quay.io/fedora/fedora-bootc:45
 
@@ -82,6 +81,24 @@ RUN dnf install -y \
         libadwaita \
         gtk4-layer-shell \
     && dnf clean all
+
+# Compositor and login manager. KWin implements wlr-layer-shell (ADR-0008) and
+# SDDM starts a Wayland greeter. Fedora 45: kwin 6.8.3, sddm 0.21.0.
+RUN dnf install -y \
+        kwin \
+        sddm \
+        sddm-wayland-generic \
+        xorg-x11-server-Xwayland \
+    && dnf clean all
+
+# The Wayland session file runs KWin and starts cobalt-session inside it. SDDM
+# reads the session list from /usr/share/wayland-sessions.
+COPY os/configs/wayland-sessions/cobalt.desktop /usr/share/wayland-sessions/cobalt.desktop
+COPY os/configs/sddm/10-cobalt.conf /etc/sddm.conf.d/10-cobalt.conf
+
+# SDDM is the graphical login. It replaces the getty on the default target that
+# a bootc image would otherwise show.
+RUN systemctl enable sddm
 
 # Application catalogues. Both remotes are official upstream endpoints.
 RUN flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo \

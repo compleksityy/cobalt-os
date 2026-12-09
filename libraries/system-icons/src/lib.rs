@@ -104,7 +104,7 @@ pub fn render(name: &str, size: u32, color: Rgba) -> Option<Pixmap> {
 /// Applications without a dedicated asset use their functional icon, not a
 /// branded glyph. A later release can read the icon from the desktop entry.
 pub fn app_icon(app_id: &str) -> &'static str {
-    match app_id {
+    let exact = match app_id {
         "org.cmplx.Files" => "files",
         "org.cmplx.Terminal" => "terminal",
         "org.cmplx.Settings" => "settings",
@@ -124,6 +124,30 @@ pub fn app_icon(app_id: &str) -> &'static str {
         "ai.storyteller.artcraft-launcher" => "palette",
         "ai.storyteller.photocraft" => "image",
         "com.valvesoftware.Steam" => "gamepad-2",
+        _ => "",
+    };
+    if !exact.is_empty() {
+        return exact;
+    }
+    // A third-party application keeps its own reverse-DNS id. The last part of
+    // the id usually names the application, so the dock shows the right icon for
+    // `org.example.Terminal` without a table entry for every publisher.
+    let short = app_id.rsplit(['.', '-', '_']).next().unwrap_or(app_id);
+    match short.to_ascii_lowercase().as_str() {
+        "terminal" | "foot" | "konsole" | "alacritty" | "kitty" => "terminal",
+        "files" | "nautilus" | "dolphin" => "files",
+        "settings" => "settings",
+        "appearance" | "theme" => "palette",
+        "software" | "store" => "download",
+        "updates" => "layers",
+        "hardware" => "cpu",
+        "gaming" | "steam" => "gamepad-2",
+        "texteditor" | "editor" => "files",
+        "imageviewer" | "image" | "photocraft" => "image",
+        "systemmonitor" | "monitor" => "monitor",
+        "calendar" => "calendar",
+        "clock" => "clock",
+        "archive" => "hard-drive",
         _ => "app-window",
     }
 }
@@ -148,6 +172,15 @@ pub fn status_icon(kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn third_party_ids_get_a_matching_icon_from_their_last_name() {
+        assert_eq!(app_icon("org.cobalt.Terminal"), "terminal");
+        assert_eq!(app_icon("org.cobalt.Appearance"), "palette");
+        assert_eq!(app_icon("com.example.foot"), "terminal");
+        assert_eq!(app_icon("org.cmplx.Terminal"), "terminal");
+        assert_eq!(app_icon("com.example.Mystery"), "app-window");
+    }
 
     #[test]
     fn every_embedded_icon_parses_and_renders() {

@@ -12,7 +12,7 @@ use crate::input::{
     PointerEvent, PointerTracker, Target,
 };
 use crate::launcher::LauncherState;
-use crate::render::{render_surface, Scene, SurfaceImage};
+use crate::render::{render_surface, Scene, SurfaceImage, WallpaperCache};
 use shell::{DesktopLayout, Hover, ShellModel};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -121,6 +121,10 @@ pub struct PerfCounters {
     pub last_render_us: u64,
     pub max_render_us: u64,
     pub input_time_us: u64,
+    /// Times the whole-screen backdrop had to be drawn again.
+    pub wallpaper_builds: u64,
+    /// Times a surface reused the cached backdrop instead of drawing it.
+    pub wallpaper_reuses: u64,
 }
 
 /// Why the session could not start or could not draw.
@@ -154,6 +158,7 @@ pub struct Session<H: SurfaceHost> {
     tracker: PointerTracker,
     hover: Hover,
     motion: MotionSettings,
+    wallpaper: WallpaperCache,
     perf: PerfCounters,
     dry_run: bool,
     last_tick_ms: u64,
@@ -198,6 +203,7 @@ impl<H: SurfaceHost> Session<H> {
             tracker: PointerTracker::new(),
             hover: Hover::default(),
             motion,
+            wallpaper: WallpaperCache::default(),
             perf: PerfCounters::default(),
             dry_run: false,
             last_tick_ms: 0,
@@ -263,6 +269,18 @@ impl<H: SurfaceHost> Session<H> {
         self.perf
     }
 
+    /// One copy of the cached backdrop, in bytes.
+    pub fn wallpaper_bytes(&self) -> usize {
+        self.wallpaper.bytes()
+    }
+
+    /// Drop the cached backdrop, for example after the wallpaper itself
+    /// changes. The next render draws it again.
+    pub fn invalidate_wallpaper(&mut self) {
+        self.wallpaper.clear();
+        self.dirty.insert(Role::Wallpaper);
+    }
+
     pub fn host(&self) -> &H {
         &self.host
     }
@@ -322,6 +340,22 @@ impl<H: SurfaceHost> Session<H> {
         self.dirty.clear();
         let started = Instant::now();
         let theme = self.theme();
+        // The backdrop is drawn once and kept: the 90 px blur is the most
+        // expensive thing the renderer does, and every surface needs the same
+        // pixels. Take the cache out so the borrow of it does not overlap the
+        // mutable borrow of the host below, then put it back.
+        let mut wallpaper = std::mem::take(&mut self.wallpaper);
+        if wallpaper.ensure(
+            &theme,
+            &self.settings,
+            self.prefers_dark,
+            self.screen,
+            self.scale,
+        ) {
+            self.perf.wallpaper_builds += 1;
+        } else {
+            self.perf.wallpaper_reuses += 1;
+        }
         let mut rendered = 0usize;
         for role in roles {
             if !self.active.contains(&role) {
@@ -341,6 +375,7 @@ impl<H: SurfaceHost> Session<H> {
                     hover: &self.hover,
                     screen: self.screen,
                     scale: self.scale,
+                    background: wallpaper.canvas(),
                 };
                 render_surface(&scene, role)
             };
@@ -351,6 +386,7 @@ impl<H: SurfaceHost> Session<H> {
             self.host.update(&spec, &image)?;
             rendered += 1;
         }
+        self.wallpaper = wallpaper;
         let elapsed_us = started.elapsed().as_micros() as u64;
         self.perf.surfaces_rendered += rendered as u64;
         self.perf.render_time_us += elapsed_us;
@@ -782,7 +818,11 @@ impl<H: SurfaceHost> Session<H> {
         hit_test(&self.layout, None, at)
     }
 
-    fn toggle_launcher(&mut self, now_ms: u64) -> Result<Outcome, SessionError> {
+    /// Open the launcher, or close it when it is open.
+    ///
+    /// This is the same path the Super key uses. The control channel calls it,
+    /// so a compositor shortcut and a keyboard event cannot drift apart.
+    pub fn toggle_launcher(&mut self, now_ms: u64) -> Result<Outcome, SessionError> {
         if self.launcher.is_open() {
             self.close_launcher(now_ms)
         } else {
@@ -1140,6 +1180,33 @@ mod tests {
         assert_eq!(h.session.render().expect("render"), 0);
         assert_eq!(h.session.perf().surfaces_rendered, drawn as u64);
         assert!(h.session.perf().render_time_us > 0);
+    }
+
+    #[test]
+    fn the_backdrop_is_drawn_once_and_reused_until_the_theme_changes() {
+        let mut h = Harness::new();
+        h.session.render().expect("render");
+        assert_eq!(h.session.perf().wallpaper_builds, 1);
+        let (w, hgt) = h.session.screen();
+        assert_eq!(h.session.wallpaper_bytes(), (w * hgt) as usize * 4);
+        // A redraw that does not touch the theme keeps the backdrop.
+        h.session
+            .handle_key(KeyEvent::named(NamedKey::Super), 0)
+            .expect("open the launcher");
+        h.session.render().expect("render");
+        assert_eq!(h.session.perf().wallpaper_builds, 1);
+        assert!(h.session.perf().wallpaper_reuses >= 1);
+        // A light theme is a different backdrop.
+        let mut settings = h.session.settings().clone();
+        settings.appearance.mode = system_theme::ThemeMode::Light;
+        h.session.apply_settings(settings).expect("apply settings");
+        h.session.render().expect("render");
+        assert_eq!(h.session.perf().wallpaper_builds, 2);
+        // A resize changes the size of the cached pixels too.
+        h.session.resize((1024.0, 768.0), 1.0).expect("resize");
+        h.session.render().expect("render");
+        assert_eq!(h.session.perf().wallpaper_builds, 3);
+        assert_eq!(h.session.wallpaper_bytes(), 1024 * 768 * 4);
     }
 
     #[test]

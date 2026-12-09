@@ -30,7 +30,8 @@ pub fn run(app: AppearanceApp) -> std::process::ExitCode {
     application.connect_activate(move |application| {
         build_window(application, &state);
     });
-    if application.run() == glib::ExitCode::SUCCESS {
+    // The command line was already handled in `main`, so GTK gets no arguments.
+    if application.run_with_args::<&str>(&[]) == glib::ExitCode::SUCCESS {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
@@ -240,7 +241,12 @@ fn apply_monospace_font(app: &mut AppearanceApp) {
         .mono_family
         .clone();
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_monospace_font_name(Some(&format!("{family} 11")));
+        // GTK 4.16 added the monospace font setting. Older GTK has no property
+        // for it, and setting a property that does not exist would panic, so the
+        // property is looked up first.
+        if settings.find_property("gtk-monospace-font-name").is_some() {
+            settings.set_property("gtk-monospace-font-name", format!("{family} 11"));
+        }
     }
 }
 

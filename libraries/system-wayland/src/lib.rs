@@ -413,13 +413,25 @@ fn edge_pinned(
         };
     }
 
-    // Small surfaces keep their exact size and sit at their position: anchor to
-    // the top-left corner and use the gaps as margins. This works for every
-    // screen size and for vertical panels without a second layout pass.
-    anchors.top = true;
-    anchors.left = true;
-    margins.top = gap_top;
-    margins.left = gap_left;
+    // Small surfaces keep their exact size and sit at their position. Anchor to
+    // the edge each side is closest to: an anchored margin counts from the edge
+    // of the usable area, and the panel's exclusive zone moves that edge. A dock
+    // pinned to the bottom keeps its 16 px gap whatever the panel does; the same
+    // dock pinned to the top would sit 34 px lower than the layout says.
+    if gap_top <= gap_bottom {
+        anchors.top = true;
+        margins.top = gap_top;
+    } else {
+        anchors.bottom = true;
+        margins.bottom = gap_bottom;
+    }
+    if gap_left <= gap_right {
+        anchors.left = true;
+        margins.left = gap_left;
+    } else {
+        anchors.right = true;
+        margins.right = gap_right;
+    }
 
     SurfaceSpec {
         role,
@@ -785,7 +797,13 @@ mod tests {
         assert_eq!(dock.height, layout.dock.h.round() as u32);
         // The dock is placed by margins, so its gaps come straight from the rect.
         assert_eq!(dock.margins.left, layout.dock.x);
-        assert_eq!(dock.margins.top, layout.dock.y);
+        assert_eq!(
+            dock.margins.bottom,
+            screen.1 - layout.dock.bottom(),
+            "a dock near the bottom anchors to the bottom"
+        );
+        assert!(dock.anchors.bottom);
+        assert!(!dock.anchors.top);
     }
 
     #[test]

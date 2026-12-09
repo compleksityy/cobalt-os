@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Cobalt OS
+Comment=Cobalt OS desktop on the KWin Wayland compositor
+Exec=/usr/bin/kwin_wayland --xwayland --exit-with-session=/usr/bin/cobalt-session
+Type=Application
+DesktopNames=Cobalt

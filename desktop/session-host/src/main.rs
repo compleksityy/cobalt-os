@@ -18,7 +18,15 @@ use std::process::ExitCode;
 use std::time::Instant;
 use system_config::{Settings, SettingsStore};
 
+/// A command for an already running session, sent over its control socket.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CommandLine {
+    Toggle,
+    Quit,
+}
+
 struct Args {
+    command: Option<CommandLine>,
     headless: bool,
     out: PathBuf,
     settings: Option<PathBuf>,
@@ -32,6 +40,7 @@ struct Args {
 impl Default for Args {
     fn default() -> Self {
         Self {
+            command: None,
             headless: false,
             out: PathBuf::from("out/session"),
             settings: None,
@@ -55,6 +64,8 @@ cobalt-session [options]
   --scale N           Device pixel ratio (1.0)
   --demo-apps         Use a temporary application catalog, for a preview
   --no-scripted-input Do not feed the preview session any input
+  --toggle            Ask the running session to open or close its launcher
+  --quit              Ask the running session to stop
   --help, -h          Show this text
   --version           Show the version
 ";
@@ -73,6 +84,8 @@ fn parse_args() -> Result<Args, String> {
             "--scale" => args.scale = value()?.parse().map_err(|_| "bad scale")?,
             "--demo-apps" => args.demo_apps = true,
             "--no-scripted-input" => args.scripted_input = false,
+            "--toggle" => args.command = Some(CommandLine::Toggle),
+            "--quit" => args.command = Some(CommandLine::Quit),
             "--version" => {
                 println!("cobalt-session {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -278,6 +291,7 @@ fn run_headless(args: &Args) -> Result<(), String> {
             "surfaces_drawn_first": drawn,
             "wall_time_ms": started.elapsed().as_secs_f64() * 1000.0,
             "surface_bytes": session.host().total_surface_bytes(),
+            "wallpaper_cache_bytes": session.wallpaper_bytes(),
         },
         "scripted_steps": log,
     });
@@ -335,7 +349,32 @@ fn catalog_text(session: &Session<HeadlessHost>) -> serde_json::Value {
     })
 }
 
+/// Send a command to the session that is already running.
+///
+/// This is how a compositor shortcut reaches the desktop: the compositor owns
+/// the key binding and runs `cobalt-session --toggle`.
+fn send_command(command: CommandLine) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use session_host::control::{send, Command};
+        let command = match command {
+            CommandLine::Toggle => Command::Toggle,
+            CommandLine::Quit => Command::Quit,
+        };
+        println!("{}", send(command)?);
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = command;
+        Err("the control channel uses Unix sockets and needs Linux".into())
+    }
+}
+
 fn run(args: &Args) -> Result<(), String> {
+    if let Some(command) = args.command {
+        return send_command(command);
+    }
     if args.headless {
         return run_headless(args);
     }

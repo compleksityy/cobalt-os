@@ -333,7 +333,7 @@ mod platform {
     use std::fs;
     use std::path::Path;
 
-    fn read(path: &str) -> Option<String> {
+    fn read(path: impl AsRef<Path>) -> Option<String> {
         fs::read_to_string(path).ok()
     }
 
@@ -345,7 +345,7 @@ mod platform {
         let mut best: Option<(f32, String)> = None;
         for entry in zones.flatten() {
             let base = entry.path();
-            let kind = read(base.join("type").to_str()?).unwrap_or_default();
+            let kind = read(base.join("type")).unwrap_or_default();
             let kind = kind.trim().to_string();
             if !(kind.starts_with("x86_pkg_temp")
                 || kind.starts_with("cpu")
@@ -354,8 +354,7 @@ mod platform {
             {
                 continue;
             }
-            let Some(temp) = read(base.join("temp").to_str()?).and_then(|t| parse_millidegrees(&t))
-            else {
+            let Some(temp) = read(base.join("temp")).and_then(|t| parse_millidegrees(&t)) else {
                 continue;
             };
             let better = best.as_ref().is_none_or(|(t, _)| temp > *t);
@@ -381,7 +380,7 @@ mod platform {
                 continue;
             }
             let device = entry.path().join("device");
-            let Some(vendor_hex) = read(device.join("vendor").to_str()?)
+            let Some(vendor_hex) = read(device.join("vendor"))
                 .and_then(|s| u16::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
             else {
                 continue;
@@ -415,7 +414,7 @@ mod platform {
             return Reading::unavailable("no hwmon node for this GPU");
         };
         for hw in hwmons.flatten() {
-            if let Some(raw) = read(hw.path().join("temp1_input").to_str()?) {
+            if let Some(raw) = read(hw.path().join("temp1_input")) {
                 if let Some(c) = parse_millidegrees(&raw) {
                     return Reading::known(c);
                 }
@@ -425,7 +424,7 @@ mod platform {
     }
 
     fn vram_mib(device: &Path) -> Reading<u64> {
-        if let Some(raw) = read(device.join("mem_info_vram_total").to_str()?) {
+        if let Some(raw) = read(device.join("mem_info_vram_total")) {
             if let Ok(bytes) = raw.trim().parse::<u64>() {
                 return Reading::known(bytes / (1024 * 1024));
             }
@@ -444,13 +443,13 @@ mod platform {
                 continue;
             }
             let base = entry.path();
-            let model = read(base.join("device/model").to_str()?)
+            let model = read(base.join("device/model"))
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| name.clone());
-            let sectors = read(base.join("size").to_str()?)
+            let sectors = read(base.join("size"))
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(0);
-            let rotational = read(base.join("queue/rotational").to_str()?)
+            let rotational = read(base.join("queue/rotational"))
                 .map(|s| s.trim() == "1")
                 .unwrap_or(false);
             out.push(DiskInfo {

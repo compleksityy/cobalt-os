@@ -55,7 +55,7 @@ and what makes a second backend possible.
 | Widget | bottom | top-left | none | -1 |
 | Notification | overlay | top-left | none | -1 |
 | Panel | top | both ends of the long axis, plus its own edge | none | the panel thickness, 0 when auto-hidden |
-| Dock | top | left-top of its rectangle | none | 0 |
+| Dock | top | the nearest edge of its rectangle | none | 0 |
 | Launcher | overlay | all four | exclusive | 0 |
 
 Rules the plan follows:
@@ -69,6 +69,10 @@ Rules the plan follows:
   the search field and not to an application behind it.
 - When a surface's geometry changes, the session destroys and recreates it rather
   than remapping it (KWin layer-shell bug 503121).
+- An anchored margin counts from the edge of the usable area, and the panel's
+  exclusive zone moves that edge. A dock near the bottom is therefore anchored to
+  the bottom, not to the top with a large margin; otherwise it would sit a panel's
+  height too low.
 
 ## Rendering flow
 
@@ -83,6 +87,15 @@ Each surface is drawn on its own canvas:
 That is how a translucent panel gets real frosted glass: the blur is applied to
 the pixels that are actually behind it, not to an empty buffer. It also means the
 renderer needs no compositor cooperation and stays testable to the pixel.
+
+A 90 px blur of a full-screen wallpaper is the most expensive thing the renderer
+does, and every surface needs the same result. `render::WallpaperCache` builds the
+blurred wallpaper once per theme, dark/light mode, screen size, scale and blur
+setting. Each surface then copies its own rectangle out of the cached canvas with
+`Canvas::copy_region`. A cache hit is counted in `perf.wallpaper_reuses`; a rebuild
+in `perf.wallpaper_builds`. The headless report exposes the cache size as
+`wallpaper_cache_bytes`. A reduced-transparency session skips the 90 px blur, so
+the cache stores the unblurred wallpaper.
 
 A surface is only redrawn when it is dirty. Input, a settings change, a clock
 minute and an animation step mark the surfaces they touch. `Session::render`
@@ -112,6 +125,24 @@ animations and draws.
 - **Robustness**: a release without a press, a leave event, a surface that was
   destroyed, and hundreds of repeated clicks are all handled without panicking
   (there are tests for each).
+
+## The control channel
+
+A layer-shell panel never gets keyboard focus, so it cannot receive a global
+shortcut such as Super+D. The compositor owns global shortcuts, so it runs the
+session binary with a command:
+
+```sh
+cobalt-session --toggle   # open the launcher, or close it
+cobalt-session --quit     # stop the session
+```
+
+The running session listens on `$XDG_RUNTIME_DIR/cobalt-session.sock`, created
+with mode 0600. The socket carries one word and a one-word answer. It needs no
+D-Bus service and no privilege. `Control::Toggle` reaches the frame timer, which
+calls the same `Session::toggle_launcher` that the Super key uses. A socket left
+behind by a session that stopped badly is removed at the next start, and the
+socket is deleted on a clean exit.
 
 ## Configuration propagation
 
@@ -146,8 +177,9 @@ individually. `system-wayland` does that check properly for any other backend.
 
 ## Current limitations
 
-1. The GTK backend and the Appearance window have **never been compiled or run on
-   Linux**. Only the portable crates are built and tested. See
+1. The GTK host and the Appearance window were built and run on Ubuntu 26.04 with
+   sway 1.11 (headless, software rendering). They were not tried on Fedora or
+   KWin, and pointer input on a live surface is unverified. See
    `docs/known-issues.md`.
 2. Surfaces are one pixel per logical pixel. There is no high-DPI buffer scale.
 3. The dock's auto-hide is a setting that the layout honours as "reserve no
@@ -157,3 +189,5 @@ individually. `system-wayland` does that check properly for any other backend.
 5. Only the newest notification is shown. There is no D-Bus notification server
    yet; the session shows its own notifications.
 6. Animations exist for the launcher only.
+7. The global shortcut belongs to the compositor. The session only offers the
+   `--toggle` and `--quit` commands and does not install a binding itself.

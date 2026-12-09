@@ -17,7 +17,10 @@
 //! backend can be added without touching the session.
 
 pub mod apps;
+
 pub mod config_watch;
+#[cfg(unix)]
+pub mod control;
 #[cfg(target_os = "linux")]
 pub mod gtk_host;
 pub mod host;

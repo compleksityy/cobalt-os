@@ -11,7 +11,9 @@ downloads a file that does not work.
   desktop can be drawn surface by surface with
   `cargo run -p session-host --bin cobalt-session -- --headless`
   (see `docs/development.md`).
-- The image definition is `os/image/Containerfile`. It is written but never built.
+- The image definition is `os/image/Containerfile`. It is written but never
+  built: the development machine has no `podman`. It now includes KWin, SDDM and
+  a Wayland session file.
 
 ## Running the desktop today, without an image
 
@@ -35,8 +37,10 @@ Requirements: a Wayland session whose compositor implements
 `zwlr_layer_shell_v1`. KWin, sway, Hyprland, labwc, river, Wayfire and COSMIC do.
 GNOME does not; the session stops with a message that says so.
 
-**This has not been done yet.** The session host has never been compiled on
-Linux; see `docs/known-issues.md` item 1 for exactly what that means.
+**The Fedora path has not been done yet.** The session host was built and run on
+Ubuntu 26.04.1 LTS with sway 1.11 (headless, software rendering); the package
+commands above are Fedora's and were not exercised. See `docs/known-issues.md`
+item 1 for exactly what that means.
 
 ## Planned installation path
 
@@ -80,8 +84,10 @@ implemented.
 - Applications are installed with Software, from Flathub and the ArtCraft remote.
   The base image does not change.
 
-The image does not install a compositor, a login manager or a session file yet, so
-"first boot" is a plan, not a behaviour.
+The image installs KWin, SDDM and `/usr/share/wayland-sessions/cobalt.desktop`,
+which starts KWin and runs `cobalt-session` inside it. None of that has been
+booted: there is no build of the image yet, so "first boot" is still a plan, not
+a behaviour.
 
 ## Updates and rollback
 

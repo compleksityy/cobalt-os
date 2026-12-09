@@ -207,6 +207,37 @@ impl Canvas {
         self.scale
     }
 
+    /// Copy the part of `source` that sits under this canvas.
+    ///
+    /// The canvas origin decides which part: a surface whose origin is
+    /// `(-x, -y)` takes the pixels that start at `(x, y)` in the source. That is
+    /// how a surface reuses a backdrop that was drawn once for the whole
+    /// screen, instead of redrawing the gradient and the blur for every frame.
+    ///
+    /// Returns false, and copies nothing, when the source does not cover the
+    /// whole canvas. The caller then draws the backdrop itself.
+    pub fn copy_region(&mut self, source: &Canvas) -> bool {
+        let sx = -self.origin.0.round() as i64;
+        let sy = -self.origin.1.round() as i64;
+        let w = self.width() as i64;
+        let h = self.height() as i64;
+        let sw = source.width() as i64;
+        let sh = source.height() as i64;
+        if sx < 0 || sy < 0 || sx + w > sw || sy + h > sh {
+            return false;
+        }
+        let src = source.pixmap.data();
+        let src_stride = (sw * 4) as usize;
+        let dst_stride = (w * 4) as usize;
+        let dst = self.pixmap.data_mut();
+        for row in 0..h as usize {
+            let start = (sy as usize + row) * src_stride + sx as usize * 4;
+            let target = row * dst_stride;
+            dst[target..target + dst_stride].copy_from_slice(&src[start..start + dst_stride]);
+        }
+        true
+    }
+
     pub fn width(&self) -> u32 {
         self.pixmap.width()
     }
@@ -675,6 +706,28 @@ mod tests {
         c.fill_rect(Rect::new(0.0, 0.0, 32.0, 32.0), Rgba::rgb(255, 0, 0), 12.0);
         assert_eq!(opaque_pixel(&c, 0, 0)[3], 0, "corner should be empty");
         assert_eq!(opaque_pixel(&c, 16, 16)[3], 255, "centre should be filled");
+    }
+
+    #[test]
+    fn copy_region_takes_the_part_under_the_canvas() {
+        let mut screen = Canvas::new(120, 80);
+        screen.fill_rect(Rect::new(0.0, 0.0, 120.0, 80.0), Rgba::rgb(10, 20, 30), 0.0);
+        screen.fill_rect(Rect::new(40.0, 20.0, 8.0, 8.0), Rgba::rgb(250, 0, 0), 0.0);
+        let mut tile = Canvas::new(16, 16);
+        tile.set_origin(-40.0, -20.0);
+        assert!(tile.copy_region(&screen));
+        assert_eq!(opaque_pixel(&tile, 0, 0), [250, 0, 0, 255]);
+        assert_eq!(opaque_pixel(&tile, 12, 12), [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn copy_region_refuses_a_source_that_does_not_cover_the_canvas() {
+        let screen = Canvas::new(32, 32);
+        let mut tile = Canvas::new(32, 32);
+        tile.set_origin(-8.0, -8.0);
+        let before = tile.pixmap().data().to_vec();
+        assert!(!tile.copy_region(&screen));
+        assert_eq!(tile.pixmap().data(), before.as_slice());
     }
 
     #[test]

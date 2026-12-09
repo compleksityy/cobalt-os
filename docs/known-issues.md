@@ -2,37 +2,49 @@
 
 Every item is a real gap in this build. Nothing here is covered up.
 
-## The biggest one
+## The biggest ones
 
-1. **The live desktop has never run.** This stage was developed on Windows, which
-   has no GTK 4 development files, no Wayland session and no layer-shell
-   library. Everything that is platform-independent is built and tested:
-   the surface plan, input handling, the launcher, the application catalog, the
-   settings model, the renderer. The two backends that talk to the real desktop
-   — `desktop/session-host/src/gtk_host.rs` and
-   `applications/appearance/src/gtk_ui.rs` — have **never been compiled**, let
-   alone run. The API calls in them are written from the published crate
-   documentation; they may need small fixes on the first Fedora build.
-   No screenshot in this repository was taken from a Wayland session.
-
-2. **No Fedora development environment was established.** The steps and the
-   package names are documented in `docs/development.md` and were checked against
-   the Fedora 45 package index, but no Fedora machine was available to run them.
+1. **The live desktop has run on sway, not on Fedora and not on KWin.** Both GTK
+   backends now compile and run on Linux. The verified environment is Ubuntu
+   26.04.1 LTS inside WSL2 with sway 1.11 in its headless, software-rendered mode
+   (1600 x 900), GTK 4.22.4, libadwaita 1.9.1 and libgtk4-layer-shell 1.3.0.
+   Real `grim` screenshots are in `out/live/`. What that does **not** prove:
+   KWin's layer-shell behaviour, Fedora's package versions, a GPU-backed
+   compositor, or input latency. See the measured list in
+   `docs/decisions/ADR-0008-compositor-evaluation.md`.
+2. **No Fedora environment was available.** Ubuntu was the only Linux machine.
+   The Fedora package names in `docs/development.md` and the image stay
+   unverified. `dnf`, `bootc` and `podman` were never run.
 
 ## Packaging and image
 
-3. **The image has never been built.** `os/image/Containerfile` is written; there
-   was no `podman` on the development machine. The package list is a best effort
-   and is labelled unverified. It now also installs the session host and the
-   Appearance application.
-4. **No session launcher is installed.** There is no Wayland session file
-   (`.desktop` in `/usr/share/wayland-sessions`) and no login manager
-   configuration in the image yet. The session binary must be started by hand
-   inside a running KWin or sway session.
+3. **The image has never been built.** `os/image/Containerfile` is written. The
+   machine has no `podman`, so the build could not be tried. The package list is
+   a best effort and is labelled unverified. It installs the session host, the
+   Appearance application, KWin, SDDM and a Wayland session file.
+4. **The session file has never run.** `os/configs/wayland-sessions/cobalt.desktop`
+   starts `kwin_wayland --xwayland --exit-with-session=/usr/bin/cobalt-session`.
+   The option exists in KWin 6.8, but the file was not tried with SDDM or KWin,
+   because neither is installed on the development machine. The desktop was
+   verified on sway instead.
+
+## Input and display
+
+5. **Pointer input is unverified on the live session.** The headless sway seat
+   reports `capabilities: 0` and no devices, so no real pointer exists. The
+   wlroots virtual-pointer tool (`wlrctl`) connected but delivered no events, and
+   `ydotool`, which injects a kernel-level device through `/dev/uinput`, was not
+   installed. Clicks and hover are covered by unit tests and by the headless
+   preview, not by a click on a live surface.
+6. **The test keyboard needs a start delay.** `wtype` creates a new virtual
+   keyboard for every call, and the first key of a call can be dropped before
+   sway routes it. Typing with `wtype -s 300` worked; without the delay the first
+   key was lost. This is a property of the test tool, not of the shell, but it
+   makes short scripted sequences unreliable.
 
 ## Desktop behaviour
 
-5. **No high-DPI buffers.** Every surface is one pixel per logical pixel. On a
+7. **No high-DPI buffers.** Every surface is one pixel per logical pixel. On a
    2x display GTK will scale the buffer, so text and borders look soft. The
    renderer needs a device-pixel path for shapes before this can be fixed.
 6. **Dock auto-hide is incomplete.** The setting makes the dock reserve no space
@@ -100,7 +112,9 @@ recorded file contents.
 
 ## Testing gaps
 
-21. There is no test on real hardware, no frame-time measurement on a compositor,
-    no suspend test and no installer test.
-22. The GTK input path (pointer coordinates, key mapping) is unit-tested at the
-    event level but not against a real compositor.
+23. There is no test on real hardware, no GPU frame-time measurement, no suspend
+    test and no installer test. The sway session used the pixman software
+    renderer, so its timings say nothing about a GPU session.
+24. The keyboard path from a real compositor to the launcher was verified on
+    sway. The pointer path was not, because the headless session has no pointer
+    (item 5). Coordinates and hit testing are covered by unit tests only.

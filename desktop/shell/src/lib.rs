@@ -100,14 +100,24 @@ impl ShellModel {
 /// A pinned id with no installed application is left out, so the dock and its
 /// click regions always agree on which icon is where.
 pub fn pinned_apps<'a>(settings: &Settings, model: &'a ShellModel) -> Vec<&'a AppEntry> {
-    settings
+    let pinned: Vec<&AppEntry> = settings
         .desktop
         .dock
         .pinned
         .iter()
         .filter_map(|id| model.apps.iter().find(|a| &a.app_id == id))
-        .collect()
+        .collect();
+    if !pinned.is_empty() {
+        return pinned;
+    }
+    // Nothing on the pinned list is installed: a fresh image, or a pin to an
+    // application that was removed. Fall back to the first installed
+    // applications so the dock is never an empty card.
+    model.apps.iter().take(DOCK_FALLBACK).collect()
 }
+
+/// How many applications the dock shows when no pin is installed.
+pub const DOCK_FALLBACK: usize = 4;
 
 /// Default dock height and spacing from the settings, in logical pixels.
 pub fn layout(width: f32, height: f32, settings: &Settings, model: &ShellModel) -> DesktopLayout {
@@ -220,6 +230,20 @@ pub fn layout(width: f32, height: f32, settings: &Settings, model: &ShellModel) 
 /// The canvas origin decides which part of that backdrop lands on the canvas, so
 /// a panel surface gets the same pixels that sit under it on the full desktop.
 pub fn paint_wallpaper_region(canvas: &mut Canvas, theme: &Theme, screen: (f32, f32)) {
+    paint_wallpaper_region_blur(canvas, theme, screen, true);
+}
+
+/// As [`paint_wallpaper_region`], but the blur can be skipped.
+///
+/// When the user turns transparency off, the glass is opaque and the blurred
+/// backdrop is never visible, so the 90 px blur is pure cost. The gradient and
+/// the glow stay, because they are what the glass sits on.
+pub fn paint_wallpaper_region_blur(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    screen: (f32, f32),
+    blur: bool,
+) {
     let p = &theme.palette;
     let (w, h) = (screen.0.max(1.0), screen.1.max(1.0));
     canvas.fill_vertical_in(
@@ -235,7 +259,9 @@ pub fn paint_wallpaper_region(canvas: &mut Canvas, theme: &Theme, screen: (f32, 
         p.accent_secondary.with_alpha(34),
     );
     canvas.fill_circle(w * 0.62, h * 0.15, h * 0.22, p.accent.with_alpha(22));
-    canvas.blur_rect(Rect::new(0.0, 0.0, w, h), 90.0);
+    if blur {
+        canvas.blur_rect(Rect::new(0.0, 0.0, w, h), 90.0);
+    }
 }
 
 /// Draw the wallpaper for a canvas that covers the whole screen.

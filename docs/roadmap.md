@@ -16,26 +16,27 @@ written.
 - `os/image/Containerfile` on `quay.io/fedora/fedora-bootc:45`. The tag is real:
   Fedora 45 was released on 3 November 2026 and the bootc base image exists.
 - Flatpak remotes for Flathub and ArtCraft.
-- The image now installs the session host, Appearance, and the GTK 4 runtime
-  libraries.
+- The image installs the session host, Appearance, the GTK 4 runtime libraries,
+  KWin, SDDM and `/usr/share/wayland-sessions/cobalt.desktop`.
 - Next: build it on a Fedora host, boot it in a VM, test `bootc upgrade` and
-  `bootc rollback`.
-- Next: add a compositor and a login manager, and a session file in
-  `/usr/share/wayland-sessions`.
+  `bootc rollback`. There is no `podman` and no Fedora host on the development
+  machine, so the build could not be tried.
+- Next: test the KWin session file. Only sway has run the desktop so far.
 - Next: decide the storage layout (Btrfs) and test it on real hardware.
 
-## Phase 3: Interactive desktop — core done, unverified on Fedora
+## Phase 3: Interactive desktop — works on sway, unverified on Fedora and KWin
 
 Done and tested: surface plan, session host, pointer and key input, launcher
 search and activation, application catalog, live settings reload, dirty-surface
-rendering, launcher animation, headless preview with measurements.
+rendering, launcher animation, control socket, wallpaper cache, headless preview
+with measurements. The live desktop ran on sway 1.11 (headless) with real
+screenshots and a real GTK 4 application window.
 
 Not done:
 
-- **A Fedora development environment.** This is the blocking item. Nothing that
-  talks to Wayland has been compiled.
-- Real screenshots from a Wayland session.
-- Compositor measurements (input latency, idle cost, frame time) for ADR-0008.
+- **A Fedora or KWin test.** The blocking item for the image and ADR-0008.
+- Pointer input on a live surface (no pointer exists in the headless session).
+- GPU frame time and input latency; the test session used software rendering.
 - Dock auto-hide animation, workspaces, window rules.
 - High-DPI buffers.
 - A D-Bus notification server.

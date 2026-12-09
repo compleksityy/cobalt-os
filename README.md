@@ -29,7 +29,7 @@ All original software in this repository is written in Rust.
 
 | Part | State |
 |---|---|
-| Cargo workspace, lints, CI | Works: format, clippy, 189 tests |
+| Cargo workspace, lints, CI | Works: format, clippy, 200 tests |
 | Design tokens, palettes, glass presets (`system-theme`) | Works, tested |
 | Settings model, validation, atomic save (`system-config`) | Works, tested |
 | Motion engine, reduced motion (`system-anim`) | Works, tested |
@@ -38,17 +38,32 @@ All original software in this repository is written in Rust.
 | Glass renderer: blur, tint, border, highlight, type (`system-ui`) | Works, tested |
 | Desktop shell: panel, dock, launcher, notification, widget (`desktop/shell`) | Works, renders PNG |
 | Surface plan: roles, layers, anchors, capabilities (`system-wayland`) | Works, tested |
-| Session host: lifecycle, input, dirty surfaces, settings reload (`desktop/session-host`) | Core works and is tested; the GTK layer-shell backend is untested |
-| Appearance application, first GTK 4 app (`applications/appearance`) | Settings model works and is tested; the GTK window is untested |
+| Session host: lifecycle, input, dirty surfaces, settings reload (`desktop/session-host`) | Core works and is tested; the GTK layer-shell host runs on sway 1.11 (headless) |
+| Appearance application, first GTK 4 app (`applications/appearance`) | 28 controls; the GTK 4 window was opened from the launcher on sway |
 | Welcome prototype (`applications/welcome`) | Works, renders PNG |
-| Fedora bootc image definition | Written, not built |
+| Fedora bootc image definition | Written, not built (no `podman` on the development machine) |
 | Steam, Proton, Gamescope, MangoHud integration | Not started |
 | ArtCraft integration | Manifest written, not tested |
 
 The renderer and the applications are separate on purpose: the drawing code runs
 on any platform, so it is testable on a developer machine without a Linux session.
-The GTK hosts plug into it on Fedora. **No screenshot in this repository comes
-from a Wayland session**; see `docs/known-issues.md`.
+The GTK hosts plug into it on Linux.
+
+## Screenshots from a real session
+
+`out/live/` holds screenshots taken with `grim` from a running sway 1.11 session
+(headless, 1600 x 900, software rendering) on Ubuntu 26.04.1 LTS in WSL2:
+
+- `19-light-applied.png` — the live desktop in the light theme, changed from the
+  settings file while the Appearance window was open.
+- `17-launched.png` — the Appearance GTK 4 window, started from the launcher.
+- `14-open.png`, `15-typed.png` — the launcher opened with
+  `cobalt-session --toggle`, then filtered by typing.
+- `04-dock.png` — panel, dock, widget and wallpaper with real application names.
+
+These are not renders of a PNG buffer. They are captures of the compositor's
+output. What they do not prove is in `docs/known-issues.md`: Fedora, KWin, a GPU,
+and pointer input.
 
 ## Quick start
 
@@ -61,6 +76,9 @@ cargo run -p shell -- --out out/desktop.png
 
 # Run the desktop session on a Wayland compositor with layer-shell support
 cargo run -p session-host --bin cobalt-session
+
+# From another terminal or a compositor shortcut: open or close the launcher
+cargo run -p session-host --bin cobalt-session -- --toggle
 
 # Draw every desktop surface without a compositor, with a scripted input pass
 cargo run -p session-host --bin cobalt-session -- --headless --demo-apps --out out/session

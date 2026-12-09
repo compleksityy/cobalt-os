@@ -77,11 +77,24 @@ Facts about protocol support are checked against the protocol's own support tabl
 
 ### Measured results
 
-None yet. No Fedora development machine with a Wayland session was available for
-this stage, so this table contains **no measured latency, frame time or CPU
-figures**. The performance numbers that do exist in `docs/development.md` come
-from the headless renderer on a Windows machine and are labelled as such. See
-`docs/known-issues.md`, item 1.
+Measured on sway 1.11, headless backend with the pixman software renderer,
+1600 x 900, on Ubuntu 26.04.1 LTS in WSL2 (16 cores). GTK 4.22.4,
+libadwaita 1.9.1, libgtk4-layer-shell 1.3.0.
+
+| Fact | Result |
+|---|---|
+| `zwlr_layer_shell_v1` | Offered; `is_supported()` true |
+| Panel exclusive zone | Honoured: windows start below the 34 px panel |
+| Layer surfaces created | wallpaper 1600x900 (background), widget 300x190 (bottom), panel 1600x34 and dock 234x68 (top), launcher 1600x900 (overlay) |
+| Keyboard focus for the launcher | Works: typing with `wtype` filtered the results, Enter started the selected application |
+| Pointer input | **Not measured**: the headless seat has no devices (`capabilities: 0`), and `wlrctl` delivered no events |
+| Input latency and GPU frame time | **Not measured**: software rendering only |
+| Real screenshots | `out/live/*.png` (`grim`) |
+
+KWin was not available on the development machine. Its layer-shell support is
+recorded above from KDE's own use of the protocol, not from a test. The session
+file in `os/configs/wayland-sessions/cobalt.desktop` targets KWin but has never
+run. See `docs/known-issues.md`, items 1 to 4.
 
 ### Assumptions, stated as assumptions
 
@@ -97,9 +110,11 @@ from the headless renderer on a Windows machine and are labelled as such. See
 ## Decision
 
 1. Write the shell against layer shell. Do not write a compositor in this stage.
-2. Test on a Fedora session running **KWin (Plasma)** first, because it is a
-   complete, well-tested session with layer-shell support, XWayland and a
-   software stack the gaming target already needs.
+2. Test on a session running **KWin (Plasma)** first, because it is a complete,
+   well-tested session with layer-shell support, XWayland and a software stack the
+   gaming target already needs. The first working test used **sway 1.11** instead,
+   because no Fedora or KWin machine was available; the KWin result is still
+   open and the image's session file targets KWin.
 3. Keep the host behind the `SurfaceHost` trait so a Smithay client can replace
    the GTK host later without touching the session, the layout or the renderer.
 4. Refuse to start on a compositor without layer shell, with a message that names

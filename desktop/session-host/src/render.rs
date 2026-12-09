@@ -75,7 +75,7 @@ impl SurfaceImage {
 }
 
 /// Everything a surface needs to draw itself.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Scene<'a> {
     pub theme: &'a Theme,
     pub settings: &'a Settings,
@@ -86,6 +86,84 @@ pub struct Scene<'a> {
     pub hover: &'a Hover,
     pub screen: (f32, f32),
     pub scale: f32,
+    /// The whole-screen backdrop, drawn once. Every surface copies the slice
+    /// that sits under it instead of redrawing the gradient and the blur.
+    pub background: Option<&'a Canvas>,
+}
+
+/// What the backdrop was drawn from. A change in any of these makes the cached
+/// pixels wrong, so the cache is rebuilt.
+#[derive(Clone, PartialEq)]
+struct WallpaperKey {
+    theme: Theme,
+    dark: bool,
+    screen: (u32, u32),
+    scale_milli: i32,
+    blur: bool,
+}
+
+/// The screen backdrop: a gradient with two soft glows, blurred once.
+///
+/// The blur is the most expensive thing the renderer does, so the backdrop is
+/// drawn once and kept. Every surface then copies its slice with
+/// [`Canvas::copy_region`]. A theme change, a resize or a change to the blur
+/// setting rebuilds it; nothing else does.
+#[derive(Default)]
+pub struct WallpaperCache {
+    key: Option<WallpaperKey>,
+    canvas: Option<Canvas>,
+}
+
+impl WallpaperCache {
+    /// Make sure the backdrop matches `theme` and the screen. Returns true when
+    /// it had to be drawn again.
+    pub fn ensure(
+        &mut self,
+        theme: &Theme,
+        settings: &Settings,
+        dark: bool,
+        screen: (f32, f32),
+        scale: f32,
+    ) -> bool {
+        // Opaque glass hides the blur, so reduced transparency skips it.
+        let blur = !settings.accessibility.reduce_transparency;
+        let key = WallpaperKey {
+            theme: theme.clone(),
+            dark,
+            screen: (
+                screen.0.round().max(1.0) as u32,
+                screen.1.round().max(1.0) as u32,
+            ),
+            scale_milli: (scale * 1000.0) as i32,
+            blur,
+        };
+        if self.key.as_ref() == Some(&key) && self.canvas.is_some() {
+            return false;
+        }
+        let mut canvas = Canvas::with_scale(key.screen.0, key.screen.1, scale);
+        shell::paint_wallpaper_region_blur(&mut canvas, theme, screen, blur);
+        self.canvas = Some(canvas);
+        self.key = Some(key);
+        true
+    }
+
+    pub fn canvas(&self) -> Option<&Canvas> {
+        self.canvas.as_ref()
+    }
+
+    /// One copy of the backdrop, in bytes.
+    pub fn bytes(&self) -> usize {
+        self.canvas
+            .as_ref()
+            .map(|c| c.pixmap().data().len())
+            .unwrap_or(0)
+    }
+
+    /// Drop the cached pixels. The next `ensure` draws them again.
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.canvas = None;
+    }
 }
 
 /// The size of a surface in logical pixels.
@@ -126,7 +204,15 @@ pub fn render_surface(scene: &Scene, role: Role) -> Option<Canvas> {
         // is the real one.
         canvas.set_origin(-rect.x, -rect.y);
     }
-    shell::paint_wallpaper_region(&mut canvas, scene.theme, scene.screen);
+    // Reuse the backdrop that was drawn once for the whole screen. The copy is
+    // pixel-identical to a fresh gradient, and it costs a memcpy per row.
+    let mut reused = false;
+    if let Some(background) = scene.background {
+        reused = canvas.copy_region(background);
+    }
+    if !reused {
+        shell::paint_wallpaper_region(&mut canvas, scene.theme, scene.screen);
+    }
     match role {
         Role::Wallpaper => {}
         Role::Widget => shell::paint_widget(
@@ -220,6 +306,7 @@ mod tests {
             hover,
             screen: (1280.0, 720.0),
             scale: 1.0,
+            background: None,
         }
     }
 
@@ -277,6 +364,66 @@ mod tests {
         let canvas = render_surface(&s, Role::Launcher).expect("launcher");
         assert_eq!((canvas.width(), canvas.height()), (1280, 720));
         assert_eq!(Role::Launcher.keyboard().id(), "exclusive");
+    }
+
+    #[test]
+    fn the_cached_backdrop_gives_a_full_screen_surface_the_same_pixels() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let mut cache = WallpaperCache::default();
+        assert!(cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        let background = cache.canvas().expect("backdrop");
+        let mut cached = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        cached.background = Some(background);
+        let with_cache = render_surface(&cached, Role::Launcher).expect("launcher");
+        let fresh = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let without = render_surface(&fresh, Role::Launcher).expect("launcher");
+        assert_eq!(with_cache.pixmap().data(), without.pixmap().data());
+    }
+
+    #[test]
+    fn a_small_surface_takes_the_real_backdrop_not_a_blur_of_its_own_edges() {
+        // A 36 px panel cannot blur a 90 px radius without clamping at its own
+        // border. The cache gives it the pixels that are really behind it, so the
+        // two paths differ on purpose.
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let mut cache = WallpaperCache::default();
+        assert!(cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        let mut cached = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        cached.background = cache.canvas();
+        let with_cache = render_surface(&cached, Role::Panel).expect("panel");
+        let fresh = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        let without = render_surface(&fresh, Role::Panel).expect("panel");
+        assert_ne!(with_cache.pixmap().data(), without.pixmap().data());
+    }
+
+    #[test]
+    fn the_cache_is_reused_until_something_it_depends_on_changes() {
+        let (mut settings, theme, _, _, _) = setup();
+        let mut cache = WallpaperCache::default();
+        assert!(cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        assert!(!cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        assert_eq!(cache.bytes(), 1280 * 720 * 4);
+        // A resize invalidates it.
+        assert!(cache.ensure(&theme, &settings, true, (1920.0, 1080.0), 1.0));
+        assert_eq!(cache.bytes(), 1920 * 1080 * 4);
+        // So does turning transparency off, because the blur is skipped then.
+        settings.accessibility.reduce_transparency = true;
+        let plain = settings.theme(true);
+        assert!(cache.ensure(&plain, &settings, true, (1920.0, 1080.0), 1.0));
+        // And the pixel content really differs without the blur.
+        let blurred = {
+            let mut c = Canvas::with_scale(64, 64, 1.0);
+            shell::paint_wallpaper_region_blur(&mut c, &theme, (1280.0, 720.0), true);
+            c
+        };
+        let flat = {
+            let mut c = Canvas::with_scale(64, 64, 1.0);
+            shell::paint_wallpaper_region_blur(&mut c, &plain, (1280.0, 720.0), false);
+            c
+        };
+        assert_ne!(blurred.pixmap().data(), flat.pixmap().data());
     }
 
     #[test]

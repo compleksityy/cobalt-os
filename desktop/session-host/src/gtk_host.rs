@@ -20,16 +20,18 @@ use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{
-    Edge as ShellEdge, KeyboardInteractivity as ShellKeyboard, Layer as ShellLayer, WindowExt,
+    Edge as ShellEdge, KeyboardMode as ShellKeyboard, Layer as ShellLayer, LayerShell,
 };
 
 use crate::apps::AppCatalog;
 use crate::config_watch::ConfigWatcher;
+use crate::control::Command;
 use crate::host::{HostError, SurfaceHost};
 use crate::input::{Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent};
 use crate::render::SurfaceImage;
@@ -60,7 +62,6 @@ struct Surface {
     window: gtk::ApplicationWindow,
     area: gtk::DrawingArea,
     image: Rc<RefCell<Option<SurfaceImage>>>,
-    spec: SurfaceSpec,
 }
 
 /// The GTK host.
@@ -138,11 +139,6 @@ impl GtkHost {
     fn queue(&self) -> Rc<RefCell<VecDeque<HostInput>>> {
         self.queue.clone()
     }
-
-    /// Convert a click position inside a surface into screen coordinates.
-    fn screen_point(spec: &SurfaceSpec, x: f64, y: f64) -> Point {
-        Point::new((spec.rect.x + x as f32), (spec.rect.y + y as f32))
-    }
 }
 
 impl SurfaceHost for GtkHost {
@@ -158,9 +154,23 @@ impl SurfaceHost for GtkHost {
         window.set_decorated(false);
         window.set_resizable(false);
 
-        gtk4_layer_shell::init_for_window(&window);
+        // Sizes are printed once, so a surface that lands in the wrong place can
+        // be diagnosed from the session log.
+        eprintln!(
+            "cobalt-session: {} surface {}x{} at ({}, {}) layer {} keyboard {}",
+            spec.role,
+            spec.width,
+            spec.height,
+            spec.rect.x,
+            spec.rect.y,
+            spec.layer.id(),
+            spec.keyboard.id()
+        );
+
+        // Turn the window into a layer-shell surface before it is realised.
+        window.init_layer_shell();
         window.set_layer(layer(spec.layer));
-        window.set_namespace(spec.namespace());
+        window.set_namespace(Some(spec.namespace()));
         window.set_anchor(ShellEdge::Top, spec.anchors.top);
         window.set_anchor(ShellEdge::Bottom, spec.anchors.bottom);
         window.set_anchor(ShellEdge::Left, spec.anchors.left);
@@ -170,11 +180,15 @@ impl SurfaceHost for GtkHost {
         window.set_margin(ShellEdge::Bottom, spec.margins.bottom.round() as i32);
         window.set_margin(ShellEdge::Left, spec.margins.left.round() as i32);
         window.set_exclusive_zone(spec.exclusive_zone);
-        window.set_keyboard_interactivity(keyboard(spec.keyboard));
+        window.set_keyboard_mode(keyboard(spec.keyboard));
 
+        // A layer surface that is anchored on one edge only takes its size from
+        // the window's default size, so it has to be set explicitly.
+        window.set_default_size(spec.width as i32, spec.height as i32);
         let area = gtk::DrawingArea::new();
         area.set_content_width(spec.width as i32);
         area.set_content_height(spec.height as i32);
+        area.set_size_request(spec.width as i32, spec.height as i32);
         let image: Rc<RefCell<Option<SurfaceImage>>> = Rc::new(RefCell::new(None));
         let for_draw = image.clone();
         area.set_draw_func(move |_, cr, _, _| {
@@ -185,7 +199,7 @@ impl SurfaceHost for GtkHost {
                 }
             }
         });
-        window.set_content(Some(&area));
+        window.set_child(Some(&area));
 
         // Pointer input.
         let queue = self.queue.clone();
@@ -266,7 +280,6 @@ impl SurfaceHost for GtkHost {
                 window,
                 area,
                 image,
-                spec: spec.clone(),
             },
         );
         Ok(())
@@ -354,8 +367,62 @@ fn map_key(keyval: gtk::gdk::Key) -> Option<Key> {
     })
 }
 
+/// Commands that arrive from `cobalt-session --toggle` and `--quit`.
+type ControlQueue = Arc<Mutex<VecDeque<Command>>>;
+
+/// Listen for control commands for as long as the session runs.
+///
+/// The listener lives on its own thread because it only fills a queue; the frame
+/// timer applies the commands. A socket left behind by a session that stopped
+/// without cleaning up is removed first, so a restart always gets a fresh one.
+fn spawn_control_server(commands: ControlQueue) -> Option<PathBuf> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = crate::control::socket_path();
+    let _ = std::fs::remove_file(&path);
+    let listener = match std::os::unix::net::UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!(
+                "cobalt-session: cannot listen on {}: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    // Only the logged-in user may drive their own desktop.
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let mut word = String::new();
+            {
+                let mut reader = BufReader::new(&stream);
+                let _ = reader.read_line(&mut word);
+            }
+            let answer = match Command::parse(&word) {
+                Some(command) => {
+                    commands
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push_back(command);
+                    "ok"
+                }
+                None => "unknown command",
+            };
+            let _ = (&stream).write_all(format!("{answer}\n").as_bytes());
+        }
+    });
+    Some(path)
+}
+
 /// Start the desktop session on the running compositor.
 pub fn run(runtime: Runtime) -> Result<(), String> {
+    // GTK must be initialised before libgtk4-layer-shell can answer whether the
+    // compositor offers the protocol, and before a display connection exists.
+    gtk::init().map_err(|error| format!("GTK cannot start: {error}"))?;
     let capabilities = capabilities();
     HostEnvironment::detect()
         .check(&capabilities)
@@ -367,10 +434,13 @@ pub fn run(runtime: Runtime) -> Result<(), String> {
 
     let cell: Rc<RefCell<Option<Session<GtkHost>>>> = Rc::new(RefCell::new(None));
     let pending = Rc::new(RefCell::new(Some(runtime)));
+    let commands: ControlQueue = Arc::new(Mutex::new(VecDeque::new()));
+    let control_socket = spawn_control_server(commands.clone());
 
     {
         let cell = cell.clone();
         let pending = pending.clone();
+        let commands = commands.clone();
         application.connect_activate(move |application| {
             let Some(runtime) = pending.borrow_mut().take() else {
                 return;
@@ -395,11 +465,22 @@ pub fn run(runtime: Runtime) -> Result<(), String> {
                 return;
             }
             *cell.borrow_mut() = Some(session);
-            start_timers(application, &cell, queue, runtime.settings_path);
+            start_timers(
+                application,
+                &cell,
+                queue,
+                commands.clone(),
+                runtime.settings_path,
+            );
         });
     }
 
-    application.run();
+    // The session parses its own arguments (`--settings`, `--width`, ...), so GTK
+    // must not parse the process arguments again and reject them.
+    application.run_with_args::<&str>(&[]);
+    if let Some(path) = control_socket {
+        let _ = std::fs::remove_file(path);
+    }
     if let Some(mut session) = cell.borrow_mut().take() {
         if let Err(error) = session.shutdown() {
             eprintln!("cobalt-session: shutdown reported {error}");
@@ -413,6 +494,7 @@ fn start_timers(
     application: &gtk::Application,
     cell: &Rc<RefCell<Option<Session<GtkHost>>>>,
     queue: Rc<RefCell<VecDeque<HostInput>>>,
+    commands: ControlQueue,
     settings_path: PathBuf,
 ) {
     let mut watcher = ConfigWatcher::new(SettingsStore::new(settings_path));
@@ -435,12 +517,32 @@ fn start_timers(
                 eprintln!("cobalt-session: input error: {error}");
             }
         }
+        let requested: Vec<Command> = commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain(..)
+            .collect();
+        let mut quit = false;
+        for command in requested {
+            match command {
+                Command::Toggle => {
+                    if let Err(error) = session.toggle_launcher(now) {
+                        eprintln!("cobalt-session: cannot toggle the launcher: {error}");
+                    }
+                }
+                Command::Quit => quit = true,
+            }
+        }
+        if quit {
+            application.quit();
+            return gtk::glib::ControlFlow::Break;
+        }
         if let Err(error) = session.tick(now) {
             eprintln!("cobalt-session: {error}");
         }
         // The settings file is polled four times a second: cheap, and a change
         // reaches the desktop while the Appearance window is still open.
-        if frame % 16 == 0 {
+        if frame.is_multiple_of(16) {
             if let Some(change) = watcher.poll() {
                 match change {
                     Ok(settings) => {
@@ -452,7 +554,7 @@ fn start_timers(
                 }
             }
         }
-        if frame % 32 == 0 {
+        if frame.is_multiple_of(32) {
             let (clock, date) = system_core::format_utc(
                 SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
