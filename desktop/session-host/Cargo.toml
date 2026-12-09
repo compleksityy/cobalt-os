@@ -34,5 +34,10 @@ thiserror.workspace = true
 gtk4 = "0.11"
 gtk4-layer-shell = "0.9"
 
+# Used only by the `cobalt-input-probe` test tool, which injects pointer input
+# through the wlroots virtual pointer protocol.
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
 [dev-dependencies]
 tempfile = "3"
