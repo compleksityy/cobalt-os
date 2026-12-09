@@ -402,6 +402,20 @@ pub fn paint_widget(
     );
 }
 
+/// Shorten a name to a character count, never a byte count.
+///
+/// Desktop entries may contain any UTF-8 name. Slicing a string by bytes can
+/// land inside a character and panic, so the cut is made on characters.
+fn elide(name: &str, max: usize, keep: usize) -> String {
+    if name.chars().count() > max {
+        let mut short: String = name.chars().take(keep).collect();
+        short.push_str("...");
+        short
+    } else {
+        name.to_string()
+    }
+}
+
 /// The first notification card.
 pub fn paint_notification(
     canvas: &mut Canvas,
@@ -590,8 +604,14 @@ pub fn launcher_regions(
     let tile_w = (l.launcher.w - pad * 2.0 - (columns as f32 - 1.0) * 12.0) / columns as f32;
     let tile_h = 88.0;
     let first = search.bottom() + 22.0 + small + 12.0;
+    // Leave room for the footer and the power button. A short card (a small
+    // screen, or a 2x display with few logical pixels) shows fewer rows instead
+    // of drawing tiles over the footer.
+    let footer_top = l.launcher.bottom() - pad - 34.0;
+    let available = (footer_top - first).max(0.0);
+    let rows = (((available + 12.0) / (tile_h + 12.0)).floor() as usize).clamp(1, 3);
     let mut tiles = Vec::new();
-    for i in 0..app_count.min(columns * 3) {
+    for i in 0..app_count.min(columns * rows) {
         let (col, row) = (i % columns, i / columns);
         tiles.push(Rect::new(
             l.launcher.x + pad + col as f32 * (tile_w + 12.0),
@@ -735,11 +755,7 @@ pub fn paint_launcher(
                 Rect::new(tile.center_x() - 13.0, tile.y + 16.0, 26.0, 26.0),
                 p.text,
             );
-            let name = if entry.name.len() > 14 {
-                format!("{}...", &entry.name[..12])
-            } else {
-                entry.name.clone()
-            };
+            let name = elide(&entry.name, 14, 12);
             let nw = canvas.text_width(&name, small, Weight::Regular);
             canvas.text(
                 &name,
@@ -762,6 +778,7 @@ pub fn paint_launcher(
     }
 
     // Categories, from the applications on screen.
+    let footer = l.launcher.bottom() - pad;
     let mut categories: Vec<&str> = apps.iter().map(|a| a.category.as_str()).collect();
     categories.sort_unstable();
     categories.dedup();
@@ -770,7 +787,11 @@ pub fn paint_launcher(
         .last()
         .map_or(r.search.bottom() + 22.0, |t| t.bottom())
         + 26.0;
-    if !categories.is_empty() {
+    // The footer is pinned to the bottom. A small card has no room for the
+    // category chips above it, so they are left out rather than overlapped.
+    let footer_top = footer - 16.0 - small - 8.0;
+    let chips_fit = cat_y + small + 12.0 + 28.0 <= footer_top;
+    if !categories.is_empty() && chips_fit {
         canvas.text(
             "Categories",
             l.launcher.x + pad,
@@ -796,7 +817,6 @@ pub fn paint_launcher(
     }
 
     // Footer with the active theme and layout names.
-    let footer = l.launcher.bottom() - pad;
     canvas.text(
         &format!(
             "{} glass  \u{00b7}  {} layout  \u{00b7}  {}",
@@ -1126,6 +1146,40 @@ mod tests {
         assert_eq!(order, vec!["org.cmplx.Terminal", "org.cmplx.Files"]);
         let l = layout(1920.0, 1080.0, &s, &m);
         assert_eq!(l.dock_icons.len(), 2);
+    }
+
+    #[test]
+    fn the_launcher_tiles_never_reach_the_footer() {
+        let s = Settings::default();
+        let theme = s.theme(true);
+        let m = model();
+        // A 2x 1600 x 900 output is 800 x 450 logical pixels: the launcher card
+        // is short and must drop rows and category chips instead of overlapping
+        // the footer.
+        for screen in [(1600.0, 900.0), (800.0, 450.0), (1024.0, 600.0)] {
+            let l = layout(screen.0, screen.1, &s, &m);
+            let r = launcher_regions(&theme, &s, m.apps.len(), &l);
+            assert!(!r.tiles.is_empty(), "{screen:?} has no tiles");
+            for tile in &r.tiles {
+                assert!(
+                    tile.bottom() <= l.launcher.bottom() - 34.0,
+                    "{screen:?}: tile {:?} reaches the footer",
+                    tile
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_unicode_application_name_is_elided_on_characters() {
+        assert_eq!(elide("Café Something Long", 14, 12), "Café Somethi...");
+        assert_eq!(elide("Files", 14, 12), "Files");
+        // A name whose 12th byte would be inside a multi-byte character must
+        // not panic and must not produce broken UTF-8.
+        assert_eq!(
+            elide("日本語のアプリケーション名です", 14, 12),
+            "日本語のアプリケーション..."
+        );
     }
 
     #[test]
