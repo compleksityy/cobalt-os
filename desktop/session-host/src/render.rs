@@ -11,7 +11,7 @@
 use crate::launcher::LauncherState;
 use shell::{DesktopLayout, Hover, LauncherView, ShellModel};
 use system_config::Settings;
-use system_theme::{GlassParams, Palette, ResolvedMode, Theme};
+use system_theme::{Palette, Theme};
 use system_ui::{Canvas, Rect};
 use system_wayland::Role;
 
@@ -94,14 +94,12 @@ pub struct Scene<'a> {
 /// What the backdrop was drawn from. A change in any of these makes the cached
 /// pixels wrong, so the cache is rebuilt.
 ///
-/// Only the parts of the theme the wallpaper is painted from are in the key. A
-/// typography or radius change keeps the pixels valid, so it must not cost a new
-/// 90 px blur.
+/// Only what the wallpaper is painted from is in the key. The gradient reads the
+/// palette and nothing else, so a typography, radius or glass change keeps the
+/// pixels valid and must not cost a new 90 px blur.
 #[derive(Clone, PartialEq)]
 struct WallpaperKey {
     palette: Palette,
-    glass: GlassParams,
-    mode: ResolvedMode,
     screen: (u32, u32),
     scale_milli: i32,
     blur: bool,
@@ -133,8 +131,6 @@ impl WallpaperCache {
         let blur = !settings.accessibility.reduce_transparency;
         let key = WallpaperKey {
             palette: theme.palette,
-            glass: theme.glass,
-            mode: theme.mode,
             screen: (
                 screen.0.round().max(1.0) as u32,
                 screen.1.round().max(1.0) as u32,

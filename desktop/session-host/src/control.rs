@@ -82,23 +82,30 @@ impl ControlServer {
     }
 
     /// Listen on one path. Tests use a temporary directory.
-    pub fn start_at(path: PathBuf) -> Result<Self, String> {
-        // A socket file can outlive the session that made it. A live one answers
-        // a connection; a stale one does not and may be removed. Removing the
-        // file unconditionally would cut off the session that is still running.
-        if path.exists() {
-            if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-                return Err(format!(
-                    "another session is already listening on {}",
-                    path.display()
-                ));
+    fn start_at(path: PathBuf) -> Result<Self, String> {
+        let listener = match std::os::unix::net::UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                // The path is taken. A socket that still answers belongs to a
+                // live session and must not be touched. Bind first, probe only
+                // after a failed bind: two sessions that start together can then
+                // never delete each other's fresh socket.
+                if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                    return Err(format!(
+                        "another session is already listening on {}",
+                        path.display()
+                    ));
+                }
+                // A socket left behind by a session that died does not answer.
+                std::fs::remove_file(&path)
+                    .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
+                std::os::unix::net::UnixListener::bind(&path)
+                    .map_err(|error| format!("cannot listen on {}: {error}", path.display()))?
             }
-            std::fs::remove_file(&path)
-                .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
-        }
-
-        let listener = std::os::unix::net::UnixListener::bind(&path)
-            .map_err(|error| format!("cannot listen on {}: {error}", path.display()))?;
+            Err(error) => {
+                return Err(format!("cannot listen on {}: {error}", path.display()));
+            }
+        };
         // Only the logged-in user may drive their own desktop.
         {
             use std::os::unix::fs::PermissionsExt;
@@ -108,17 +115,21 @@ impl ControlServer {
 
         let commands: CommandQueue = Arc::new(Mutex::new(VecDeque::new()));
         let thread_commands = commands.clone();
-        std::thread::spawn(move || serve(&listener, &thread_commands));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                // A client that connects and says nothing owns only its own
+                // thread; it cannot hold up the next command.
+                let commands = thread_commands.clone();
+                std::thread::spawn(move || answer_client(stream, &commands));
+            }
+        });
         Ok(Self { path, commands })
     }
 
     /// The queue the frame timer drains.
     pub fn commands(&self) -> CommandQueue {
         self.commands.clone()
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 
@@ -129,33 +140,30 @@ impl Drop for ControlServer {
     }
 }
 
-/// Answer clients one at a time until the listener is closed.
-fn serve(listener: &std::os::unix::net::UnixListener, commands: &CommandQueue) {
+/// Read one word from one client and send one word back.
+fn answer_client(mut stream: std::os::unix::net::UnixStream, commands: &CommandQueue) {
     use std::io::{BufRead, BufReader, Read, Write};
 
-    for stream in listener.incoming() {
-        let Ok(mut stream) = stream else { continue };
-        // A client that connects and says nothing must not block every later
-        // command. The read gives up quickly and the connection is answered.
-        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-        let mut word = String::new();
-        {
-            let mut reader = BufReader::new((&stream).take(MAX_COMMAND_BYTES));
-            let _ = reader.read_line(&mut word);
-        }
-        let answer = match Command::parse(&word) {
-            Some(command) => {
-                commands
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push_back(command);
-                "ok"
-            }
-            None => "unknown command",
-        };
-        let _ = stream.write_all(format!("{answer}\n").as_bytes());
+    // A client that connects and says nothing gets an answer, not a stuck
+    // thread. The read gives up quickly and the line is capped.
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+    let mut word = String::new();
+    {
+        let mut reader = BufReader::new((&stream).take(MAX_COMMAND_BYTES));
+        let _ = reader.read_line(&mut word);
     }
+    let answer = match Command::parse(&word) {
+        Some(command) => {
+            commands
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push_back(command);
+            "ok"
+        }
+        None => "unknown command",
+    };
+    let _ = stream.write_all(format!("{answer}\n").as_bytes());
 }
 
 /// Send one command to a session on `path`.
@@ -240,6 +248,23 @@ mod tests {
         drop(dead);
         assert!(path.exists());
         let _server = ControlServer::start_at(path.clone()).expect("replace the stale socket");
+        assert_eq!(send_to(&path, Command::Toggle).unwrap(), "ok");
+    }
+
+    #[test]
+    fn only_one_of_several_racing_servers_owns_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let path = path.clone();
+            handles.push(std::thread::spawn(move || ControlServer::start_at(path)));
+        }
+        let servers: Vec<ControlServer> = handles
+            .into_iter()
+            .filter_map(|handle| handle.join().unwrap().ok())
+            .collect();
+        assert_eq!(servers.len(), 1, "exactly one session owns the socket");
         assert_eq!(send_to(&path, Command::Toggle).unwrap(), "ok");
     }
 

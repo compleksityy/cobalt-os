@@ -33,9 +33,10 @@ Every item is a real gap in this build. Nothing here is covered up.
 5. **Pointer input is unverified on the live session.** The headless sway seat
    reports `capabilities: 0` and no devices, so no real pointer exists. The
    wlroots virtual-pointer tool (`wlrctl`) connected but delivered no events, and
-   `ydotool`, which injects a kernel-level device through `/dev/uinput`, was not
-   installed. Clicks and hover are covered by unit tests and by the headless
-   preview, not by a click on a live surface.
+   `ydotool`, which injects a kernel-level device through `/dev/uinput`, needs a
+   root daemon: the install was requested twice and not approved in time. Clicks
+   and hover are covered by unit tests and by the headless preview, not by a click
+   on a live surface.
 6. **The test keyboard needs a start delay.** `wtype` creates a new virtual
    keyboard for every call, and the first key of a call can be dropped before
    sway routes it. Typing with `wtype -s 300` worked; without the delay the first

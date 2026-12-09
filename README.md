@@ -29,7 +29,7 @@ All original software in this repository is written in Rust.
 
 | Part | State |
 |---|---|
-| Cargo workspace, lints, CI | Works: format, clippy, 207 tests |
+| Cargo workspace, lints, CI | Works: format, clippy, 208 tests |
 | Design tokens, palettes, glass presets (`system-theme`) | Works, tested |
 | Settings model, validation, atomic save (`system-config`) | Works, tested |
 | Motion engine, reduced motion (`system-anim`) | Works, tested |
