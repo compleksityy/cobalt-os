@@ -5,49 +5,62 @@ Every item is a real gap in this build. Nothing here is covered up.
 ## The biggest ones
 
 1. **The live desktop has run on sway, not on Fedora and not on KWin.** Both GTK
-   backends now compile and run on Linux. The verified environment is Ubuntu
-   26.04.1 LTS inside WSL2 with sway 1.11 in its headless, software-rendered mode
+   backends compile and run on Linux. The verified environment is Ubuntu 26.04.1
+   LTS inside WSL2 with sway 1.11 in its headless, software-rendered mode
    (1600 x 900), GTK 4.22.4, libadwaita 1.9.1 and libgtk4-layer-shell 1.3.0.
-   Real `grim` screenshots are in `out/live/`. What that does **not** prove:
-   KWin's layer-shell behaviour, Fedora's package versions, a GPU-backed
-   compositor, or input latency. See the measured list in
+   Real `grim` screenshots are in `out/live/`. Pointer and keyboard events were
+   delivered by a compositor virtual pointer and a virtual keyboard; WSL2 has no
+   physical input devices. What that does **not** prove: KWin's layer-shell
+   behaviour, Fedora's package versions, a GPU-backed compositor, a physical
+   mouse, or input latency. See
    `docs/decisions/ADR-0008-compositor-evaluation.md`.
 2. **No Fedora environment was available.** Ubuntu was the only Linux machine.
-   The Fedora package names in `docs/development.md` and the image stay
-   unverified. `dnf`, `bootc` and `podman` were never run.
+   The Fedora package names in `docs/development.md` and the image were checked
+   against the Fedora 45 package index on 9 December 2026, but `dnf`, `bootc` and
+   `podman` were never run.
 
 ## Packaging and image
 
 3. **The image has never been built.** `os/image/Containerfile` is written. The
-   machine has no `podman`, so the build could not be tried. The package list is
-   a best effort and is labelled unverified. It installs the session host, the
-   Appearance application, KWin, SDDM and a Wayland session file.
+   machine has no `podman`, `docker` or `buildah`, on Windows or inside WSL;
+   installing one is a system-level change and was not done without approval. The
+   package list and the base tag `quay.io/fedora/fedora-bootc:45` were checked
+   against Fedora 45. `sddm-wayland-generic` exists and is a Weston greeter
+   configuration package; the image now installs `weston` explicitly. The
+   Containerfile ends with a file-presence check and `bootc container lint`, but
+   neither has run.
 4. **The session file has never run.** `os/configs/wayland-sessions/cobalt.desktop`
    starts `kwin_wayland --xwayland --exit-with-session=/usr/bin/cobalt-session`.
-   The option exists in KWin 6.8, but the file was not tried with SDDM or KWin,
+   The option exists in KWin 6.8.4, the Fedora 45 `kwin` package ships
+   `/usr/bin/kwin_wayland`, and SDDM reads the session list from
+   `/usr/share/wayland-sessions`. None of that was tried with SDDM or KWin,
    because neither is installed on the development machine. The desktop was
    verified on sway instead.
 
 ## Input and display
 
-5. **Pointer input is unverified on the live session.** The headless sway seat
-   reports `capabilities: 0` and no devices, so no real pointer exists. The
-   wlroots virtual-pointer tool (`wlrctl`) connected but delivered no events, and
-   `ydotool`, which injects a kernel-level device through `/dev/uinput`, needs a
-   root daemon: the install was requested twice and not approved in time. Clicks
-   and hover are covered by unit tests and by the headless preview, not by a click
-   on a live surface.
+5. **Pointer input was verified with a virtual pointer, not a physical mouse.**
+   The headless sway seat has no hardware. `cobalt-input-probe` creates a
+   `zwlr_virtual_pointer_v1` device and keeps it alive, so sway adds a pointer to
+   the seat and GTK receives real `wl_pointer` events. Panel hover, launcher
+   clicks, dock hover and click, right-click close, keyboard focus, coordinates
+   and hit testing were verified this way and captured in `out/live/`. A physical
+   mouse, pointer acceleration, a touchpad and input latency remain untested.
 6. **The test keyboard needs a start delay.** `wtype` creates a new virtual
    keyboard for every call, and the first key of a call can be dropped before
    sway routes it. Typing with `wtype -s 300` worked; without the delay the first
    key was lost. This is a property of the test tool, not of the shell, but it
    makes short scripted sequences unreliable.
+7. **High-DPI is implemented for whole scale factors, not fractional ones.**
+   The renderer now owns device-pixel buffers (`Canvas::with_scale`), the GTK
+   host detects the output scale, and a live change from 2x to 1x recreated the
+   surfaces correctly. A 2x 1600 x 900 output was verified: 800 x 450 logical
+   pixels, 1600 x 900 physical capture, no soft upscale. Fractional scaling still
+   snaps to a whole scale because GDK reports an integer monitor scale. Per-monitor
+   layout and a fractional scale query remain to be implemented.
 
 ## Desktop behaviour
 
-7. **No high-DPI buffers.** Every surface is one pixel per logical pixel. On a
-   2x display GTK will scale the buffer, so text and borders look soft. The
-   renderer needs a device-pixel path for shapes before this can be fixed.
 8. **Dock auto-hide is incomplete.** The setting makes the dock reserve no space
    and the layout honours it, but the dock does not slide in when the pointer
    reaches the edge.
@@ -113,9 +126,13 @@ against recorded file contents.
 
 ## Testing gaps
 
-23. There is no test on real hardware, no GPU frame-time measurement, no suspend
-    test and no installer test. The sway session used the pixman software
-    renderer, so its timings say nothing about a GPU session.
-24. The keyboard path from a real compositor to the launcher was verified on
-    sway. The pointer path was not, because the headless session has no pointer
-    (item 5). Coordinates and hit testing are covered by unit tests only.
+23. There is no test on real hardware, no GPU frame-time measurement, no
+    suspend test and no installer test. The sway session used the pixman software
+    renderer, so its timings say nothing about a GPU session. The pointer and
+    keyboard in the live test were compositor virtual devices, not hardware.
+
+24. **A compositor disconnect leaves the control socket behind.** When sway is
+    killed under a running session, GTK exits with status 1 without running
+    destructors, so `$XDG_RUNTIME_DIR/cobalt-session.sock` stays on disk. The next
+    start removes a socket that does not answer and binds its own (verified).
+    The file is mode 0600, so only the logged-in user could connect to it.

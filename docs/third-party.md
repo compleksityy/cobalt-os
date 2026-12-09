@@ -17,6 +17,8 @@ own licences. Check this file before adding a dependency.
 | gtk4 | MIT | session-host, appearance (Linux only) | Windows, input and the GTK main loop |
 | libadwaita | MIT | appearance (Linux only) | Preferences rows, header bar, colour scheme |
 | gtk4-layer-shell | MIT | session-host (Linux only) | Layer-shell surfaces for the panel, dock and launcher |
+| wayland-client | MIT | session-host (Linux only, test tool) | `cobalt-input-probe` injects pointer input through the wlroots virtual pointer protocol |
+| wayland-protocols-wlr | MIT | session-host (Linux only, test tool) | Generated client bindings for `zwlr_virtual_pointer_v1` |
 | tempfile | MIT OR Apache-2.0 | dev only | Temporary directories in tests |
 
 `gtk4`, `libadwaita` and `gtk4-layer-shell` are Rust bindings. They are linked

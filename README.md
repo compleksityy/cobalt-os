@@ -29,7 +29,7 @@ All original software in this repository is written in Rust.
 
 | Part | State |
 |---|---|
-| Cargo workspace, lints, CI | Works: format, clippy, 208 tests |
+| Cargo workspace, lints, CI | Works: format, clippy, 218 tests on Linux and 205 on Windows (the Wayland crate is Linux-only) |
 | Design tokens, palettes, glass presets (`system-theme`) | Works, tested |
 | Settings model, validation, atomic save (`system-config`) | Works, tested |
 | Motion engine, reduced motion (`system-anim`) | Works, tested |
@@ -38,10 +38,11 @@ All original software in this repository is written in Rust.
 | Glass renderer: blur, tint, border, highlight, type (`system-ui`) | Works, tested |
 | Desktop shell: panel, dock, launcher, notification, widget (`desktop/shell`) | Works, renders PNG |
 | Surface plan: roles, layers, anchors, capabilities (`system-wayland`) | Works, tested |
-| Session host: lifecycle, input, dirty surfaces, settings reload (`desktop/session-host`) | Core works and is tested; the GTK layer-shell host runs on sway 1.11 (headless) |
+| Session host: lifecycle, input, dirty surfaces, settings reload (`desktop/session-host`) | Core works and is tested; the GTK host runs on sway 1.11 (headless), with pointer, hover, click and keyboard input verified |
+| High-DPI rendering | Device-pixel buffers at whole scale factors; a live 2x output and a scale change were verified on sway |
 | Appearance application, first GTK 4 app (`applications/appearance`) | 28 controls; the GTK 4 window was opened from the launcher on sway |
 | Welcome prototype (`applications/welcome`) | Works, renders PNG |
-| Fedora bootc image definition | Written, not built (no `podman` on the development machine) |
+| Fedora bootc image definition | Packages checked against Fedora 45; not built (no container runtime on the development machine) |
 | Steam, Proton, Gamescope, MangoHud integration | Not started |
 | ArtCraft integration | Manifest written, not tested |
 
@@ -54,6 +55,20 @@ The GTK hosts plug into it on Linux.
 `out/live/` holds screenshots taken with `grim` from a running sway 1.11 session
 (headless, 1600 x 900, software rendering) on Ubuntu 26.04.1 LTS in WSL2:
 
+- `28-after-second-session.png` — the launcher still works after a second
+  `cobalt-session` was refused the control socket.
+- `27-hidpi-launcher.png` — the launcher on a 2x output: 800 x 450 logical
+  pixels in a 1600 x 900 physical capture.
+- `26-hidpi-2x.png` — the desktop on the 2x output.
+- `25-light-live.png` — light theme and an orange accent applied by writing the
+  settings file while the session was running.
+- `24-right-click-close.png` — the desktop after a right click on the launcher
+  backdrop closed it.
+- `23-dock-hover.png` — the Files icon hover state.
+- `22-query.png` — the launcher filtered by the query `app`.
+- `21-launcher-open.png` — the launcher opened by a left click on the panel's
+  Activities button.
+- `20-panel-hover.png` — the Activities button hover state.
 - `19-light-applied.png` — the live desktop in the light theme, changed from the
   settings file while the Appearance window was open.
 - `17-launched.png` — the Appearance GTK 4 window, started from the launcher.
@@ -62,9 +77,15 @@ The GTK hosts plug into it on Linux.
 - `04-dock.png` — panel, dock, widget and wallpaper; the dock is filled from the
   real application catalog.
 
+The pointer screenshots were captured while a wlroots virtual pointer and a
+virtual keyboard drove the session. WSL2 has no physical input devices; the
+compositor delivered the events through its normal seat, pointer and keyboard
+path. That proves GTK event delivery, coordinates and hit testing, but not a
+physical mouse, KWin, Fedora or a GPU session. `docs/known-issues.md` item 5
+states the limit exactly.
+
 These are not renders of a PNG buffer. They are captures of the compositor's
-output. What they do not prove is in `docs/known-issues.md`: Fedora, KWin, a GPU,
-and pointer input.
+output.
 
 ## Quick start
 

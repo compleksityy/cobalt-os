@@ -86,15 +86,25 @@ libadwaita 1.9.1, libgtk4-layer-shell 1.3.0.
 | `zwlr_layer_shell_v1` | Offered; `is_supported()` true |
 | Panel exclusive zone | Honoured: windows start below the 34 px panel |
 | Layer surfaces created | wallpaper 1600x900 (background), widget 300x190 (bottom), panel 1600x34 and dock 234x68 (top), launcher 1600x900 (overlay) |
-| Keyboard focus for the launcher | Works: typing with `wtype` filtered the results, Enter started the selected application |
-| Pointer input | **Not measured**: the headless seat has no devices (`capabilities: 0`), and `wlrctl` delivered no events |
-| Input latency and GPU frame time | **Not measured**: software rendering only |
+| Keyboard focus for the launcher | Works: typing with `wtype` filtered the results, arrow/Home/End moved the selection, Tab moved focus, Enter and Escape worked |
+| Pointer input | Works through `cobalt-input-probe`, a `zwlr_virtual_pointer_v1` device: panel hover, launcher click, dock hover/click and right-click close all reached GTK at the expected coordinates |
+| High-DPI | A 2x 1600 x 900 output gave 800 x 450 logical surfaces and 1600 x 900 buffers; a live scale change back to 1x recreated every surface |
+| Idle CPU and memory | 0.20% of one core and 67,340 KiB RSS at 1600 x 900, software rendering |
+| Input latency and GPU frame time | **Not measured**: software rendering only, and the pointer is a virtual device |
 | Real screenshots | `out/live/*.png` (`grim`) |
 
+The pointer result is not a physical-mouse result. WSL2 has no input hardware.
+The virtual pointer is a real device in the compositor seat and the events take
+the normal `wl_pointer` path, but pointer acceleration, a touchpad and
+compositor-to-photon latency remain unmeasured.
+
 KWin was not available on the development machine. Its layer-shell support is
-recorded above from KDE's own use of the protocol, not from a test. The session
-file in `os/configs/wayland-sessions/cobalt.desktop` targets KWin but has never
-run. See `docs/known-issues.md`, items 1 to 4.
+recorded above from KDE's own use of the protocol, not from a test. Fedora 45
+ships `kwin` 6.8.4 and `/usr/bin/kwin_wayland`; the session file
+`os/configs/wayland-sessions/cobalt.desktop` uses `--exit-with-session`, which
+exists in that source. Neither was run. Ubuntu 26.04 has a `kwin-wayland` 6.6.7
+candidate, but installing a second desktop is a system-level change and a nested
+KWin inside WSLg was not attempted. See `docs/known-issues.md`, items 1 to 4.
 
 ### Assumptions, stated as assumptions
 
@@ -134,6 +144,8 @@ run. See `docs/known-issues.md`, items 1 to 4.
 ## Follow-up work
 
 - Install Fedora 45 with Plasma on the test machine, build the session host and
-  repeat this table with measured numbers (input-to-repaint, idle CPU, memory).
+  repeat this table with measured numbers (input-to-repaint, GPU frame time,
+  physical pointer).
+- Test the KWin session file and the SDDM Wayland greeter from the image.
 - Decide whether the final Cobalt OS session is a configured KWin session or a
   Smithay compositor. That decision needs the measurements above.

@@ -42,7 +42,7 @@ WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 \
 
 # WSLg already owns wayland-0, so take the newest socket sway created
 WAYLAND_DISPLAY=$(basename "$(ls -t /run/user/1000/wayland-* | grep -v lock | head -1)")
-GSK_RENDERER=cairo cobalt-session --width 1600 --height 900 &
+GSK_RENDERER=cairo cobalt-session &        # output size and scale are detected
 
 grim shot.png                      # a real capture of the compositor output
 wtype -s 300 'term'                # keyboard input (see the delay note below)
@@ -53,11 +53,47 @@ Notes from the run:
 
 - `wtype` creates a new virtual keyboard for each call. The first key of a call
   can be dropped before sway routes it, so give it `-s 300` (start delay).
-- `wlrctl pointer motion` connected but delivered no events to the session. The
-  seat reports `capabilities: 0` with no devices, because the headless backend
-  has none. Pointer input on a live surface is therefore unverified.
+- The headless seat reports `capabilities: 0` with no devices, and sway's own
+  `seat - cursor set` commands do not notify clients. `wlrctl` creates a pointer
+  and destroys it too quickly for GTK to bind it. `cobalt-input-probe` keeps a
+  `zwlr_virtual_pointer_v1` device alive, so the seat gains a real pointer and GTK
+  receives `wl_pointer` events. This is still a virtual device, not a mouse.
 - `GSK_RENDERER=cairo` keeps GTK on the same software path as the shell
   renderer; without it GTK tries GL and fails in the headless backend.
+
+### Pointer and keyboard validation
+
+Build the probe and run it while the session is live:
+
+```sh
+cargo build -p session-host --bin cobalt-input-probe
+./target/debug/cobalt-input-probe
+```
+
+It prints `ready` after the compositor has added the pointer, then reads one
+command per line:
+
+```text
+move 50 17        move to a logical screen position
+motion 1 1        move by a relative amount
+click left        press and release (left, middle or right)
+press right
+release right
+scroll 1.0
+wait 300
+quit
+```
+
+The probe is a development and CI tool. The image does not install it. It needs a
+wlroots compositor (sway, Hyprland, labwc, river, Wayfire); KWin does not offer
+`zwlr_virtual_pointer_manager_v1`.
+
+`scripts/live-input-test.sh`, `scripts/live-reliability-test.sh`,
+`scripts/live-hidpi-test.sh` and `scripts/live-recovery-test.sh` run the full
+checks on a headless sway session and write screenshots under `out/`.
+
+Set `COBALT_LOG_INPUT=1` to log every pointer and key event and the actions it
+produced. Set `COBALT_LOG_PERF=1` to log the perf counters every 300 frames.
 
 ## Fedora development environment
 
@@ -85,7 +121,7 @@ Package names were checked against the Fedora 45 repositories:
 
 | Package | Version in Fedora 45 | Licence | Needed for |
 |---|---|---|---|
-| `gtk4` / `gtk4-devel` | 4.x | LGPL-2.1-or-later | windows and the shell host |
+| `gtk4` / `gtk4-devel` | 4.24.2 | LGPL-2.1-or-later | windows and the shell host |
 | `libadwaita` / `libadwaita-devel` | 1.10.0 | LGPL-2.1-or-later AND MIT | the Appearance application |
 | `gtk4-layer-shell` / `gtk4-layer-shell-devel` | 1.3.0 | MIT | panel, dock, launcher surfaces |
 | `wayland-devel`, `wayland-protocols-devel` | Fedora default | MIT | GTK's Wayland backend, protocol headers |
@@ -214,26 +250,69 @@ desktop. A file that is not valid TOML is ignored and defaults are used. The
 schema version is 2; version 1 files still load, because every section has a
 default.
 
+## High-DPI
+
+The renderer draws in logical pixels but owns a pixmap at the device scale:
+`Canvas::with_scale(1600, 900, 2.0)` allocates 3200 x 1800 pixels, rasterises text
+at 2x and maps one border pixel to one device pixel. The GTK host paints the
+buffer with the inverse scale so one image pixel reaches one device pixel.
+
+The live session reads the output from GDK. Without `--width`, `--height` or
+`--scale`, it follows the compositor: the first monitor's logical geometry and
+scale, checked once a second. An explicit flag wins. A scale change rebuilds the
+wallpaper cache and redraws at the new device size without restarting. On a 2x
+1600 x 900 output the session reported 800 x 450 logical pixels, created
+800 x 450 surfaces with 1600 x 900 buffers, and `grim` captured 1600 x 900
+physical pixels.
+
+Fractional scaling is not complete: GDK exposes an integer monitor scale, so a
+125% or 150% output snaps to a whole factor. Per-monitor layout is also not
+implemented; only the first monitor is used.
+
 ## Measured performance
 
-These numbers come from the headless renderer in release mode on a Windows
-developer machine (16 logical cores, 1920 x 1080 logical screen, scale 1.0). They
-measure the renderer and the session logic, not a Wayland compositor.
+### Headless, release build (Windows, 16 logical cores, 1920 x 1080, scale 1.0)
+
+Median of three runs on 9 December 2026. These numbers measure the renderer and
+the session logic, not a compositor. The command was
+`cargo run --release -p session-host --bin cobalt-session -- --headless --demo-apps`.
+
+| Measurement | Value | Runs |
+|---|---:|---|
+| First draw of five surfaces | 220.3 ms | 217.1, 220.3, 220.5 |
+| Full scripted preview | 351.1 ms | 340.1, 351.1, 378.2 |
+| Total render time | 263.1 ms | 260.9, 263.1, 274.3 |
+| One scripted input step (7 events) | 32 µs total | 29, 44, 32 |
+| Surface memory | 9,000,096 bytes | one buffer per surface |
+| Wallpaper cache | 8,294,400 bytes | 1920 x 1080 x 4 |
+| Wallpaper builds / reuses | 1 / 3 | `PerfCounters` |
+| Re-render of an unchanged frame | 0 surfaces, 0 presents | test and report |
+
+The Stage 2 no-cache column (518 ms first draw, 1,070 ms preview, 1,023 ms render)
+was measured on the same machine with a second build that passed
+`background: None`. It was not rebuilt for this stage. The cache remains the
+reason the five-surface draw is fast; it is built once per palette, screen size,
+scale and blur setting.
+
+### Live sway session (release, 1600 x 900, pixman software rendering)
+
+Measured on Ubuntu 26.04.1 LTS in WSL2. There is no GPU, so these are not GPU
+frame times.
 
 | Measurement | Value | How |
-|---|---|---|
-| First draw of five surfaces | 237.9 ms | quiet `Instant` around the first `Session::render` |
-| Wallpaper surface (full screen, 90 px blur) | ~200 ms of that | the dominant cost |
-| Panel, dock, widget, notification | ~4 ms each | per-surface render time |
-| Launcher surface (full screen, dim + card) | ~30 ms | measured in the release preview |
-| One scripted input step (7 events) | 67 µs total | `PerfCounters::input_time_us` |
-| Surface memory | 9.0 MB | one RGBA copy per surface |
-| Re-render of an unchanged frame | 0 surfaces, 0 presents | `Session::render` returns 0 |
+|---|---:|---|
+| Startup to first rendered desktop | 223, 264 and 428 ms | three scale-1 runs, log line `ready in`; 428 ms was the first run after a rebuild |
+| Idle CPU over five seconds | 0.20% | `/proc/<pid>/stat` delta |
+| Memory (RSS) | 67,340 KiB | `/proc/<pid>/status` |
+| Wallpaper cache | 5,760,000 bytes | 1600 x 900 x 4 |
+| Cache builds / reuses | 1 / 26 to 31 | live perf log |
+| Pointer or key handling | 0.6 to 0.8 ms per event | `input_time_us` / events |
+| Unchanged frame | 0 surfaces, 0 presents | dirty tracking |
 
-The wallpaper blur is the bottleneck: the renderer blurs the whole output at
-startup. The next step is to cache the blurred wallpaper and only re-blur when the
-theme or the screen size changes. There is no GPU path yet, and this stage does
-not add one (ADR-0003).
+The first wallpaper blur dominates startup. The 60 Hz timer wakes the loop even
+when nothing is dirty; the measured idle cost is 0.20% of one core. There is no
+GPU path yet (ADR-0003). Input time here is the session's handling cost, not the
+compositor-to-photon latency.
 
 ## Adding an icon
 
@@ -266,7 +345,10 @@ podman build -f os/image/Containerfile -t cobalt-os:dev .
 podman run --rm cobalt-os:dev bootc container lint
 ```
 
-This has not been run. See `docs/known-issues.md`.
+This has not been run: the development machine has no `podman`, `docker` or
+`buildah`, and installing one is a system-level change. The Fedora 45 package
+names and the base tag were checked against the Fedora package index. See
+`docs/known-issues.md` items 2 to 4.
 
 ## Commit style
 

@@ -11,16 +11,20 @@ written.
 - Architecture notes and decision records.
 - Repeatable build and test workflow.
 
-## Phase 2: Fedora image — definition written, not built
+## Phase 2: Fedora image — package list checked, image not built
 
 - `os/image/Containerfile` on `quay.io/fedora/fedora-bootc:45`. The tag is real:
   Fedora 45 was released on 3 November 2026 and the bootc base image exists.
 - Flatpak remotes for Flathub and ArtCraft.
 - The image installs the session host, Appearance, the GTK 4 runtime libraries,
-  KWin, SDDM and `/usr/share/wayland-sessions/cobalt.desktop`.
+  KWin, SDDM, the Weston Wayland greeter and
+  `/usr/share/wayland-sessions/cobalt.desktop`.
+- Every named package was checked against the Fedora 45 package index on
+  9 December 2026: `kwin` 6.8.4, `sddm` 0.21.0, `sddm-wayland-generic` 0.21.0,
+  `gtk4` 4.24.2, `libadwaita` 1.10.0 and `gtk4-layer-shell` 1.3.0.
 - Next: build it on a Fedora host, boot it in a VM, test `bootc upgrade` and
-  `bootc rollback`. There is no `podman` and no Fedora host on the development
-  machine, so the build could not be tried.
+  `bootc rollback`. There is no `podman`, `docker` or `buildah` and no Fedora host
+  on the development machine, so the build could not be tried.
 - Next: test the KWin session file. Only sway has run the desktop so far.
 - Next: decide the storage layout (Btrfs) and test it on real hardware.
 
@@ -28,17 +32,22 @@ written.
 
 Done and tested: surface plan, session host, pointer and key input, launcher
 search and activation, application catalog, live settings reload, dirty-surface
-rendering, launcher animation, control socket, wallpaper cache, headless preview
-with measurements. The live desktop ran on sway 1.11 (headless) with real
-screenshots and a real GTK 4 application window.
+rendering, launcher animation, control socket, wallpaper cache, device-pixel
+high-DPI buffers, headless preview with measurements. The live desktop ran on
+sway 1.11 (headless) with real screenshots and a real GTK 4 application window.
+Panel hover, launcher clicks, dock hover/click, right-click close, keyboard
+navigation, Enter activation and a live 2x scale change were verified through
+compositor virtual input devices.
 
 Not done:
 
 - **A Fedora or KWin test.** The blocking item for the image and ADR-0008.
-- Pointer input on a live surface (no pointer exists in the headless session).
-- GPU frame time and input latency; the test session used software rendering.
+- A physical pointer and a physical keyboard; the live test used compositor
+  virtual devices.
+- GPU frame time and compositor-to-photon input latency; the test session used
+  software rendering.
 - Dock auto-hide animation, workspaces, window rules.
-- High-DPI buffers.
+- Fractional scaling and per-monitor layout; whole-number scale works.
 - A D-Bus notification server.
 
 ## Phase 4: Personalisation — started

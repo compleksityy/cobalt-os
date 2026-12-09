@@ -19,7 +19,8 @@ crates and a thin GTK 4 layer-shell backend.
 | at a time      | select/launch  | entries        | hit testing  |
 +----------------+----------------+----------------+--------------+
 | host::SurfaceHost  ->  HeadlessHost (PNG, tests, preview)      |
-|                    ->  gtk_host::GtkHost (live Wayland)        |
+|                    ->  gtk::GtkHost (live Wayland)              |
+|                        surfaces, input, render, frame, session  |
 +---------------------------------------------------------------+
 | system-wayland: role, layer, anchors, margins, exclusive zone  |
 | shell + system-ui: the actual pixels                           |
@@ -30,6 +31,19 @@ Nothing in `session`, `render`, `launcher`, `apps` or `input` mentions Wayland,
 GTK or a compositor name. That is what makes the desktop testable on any machine
 and what makes a second backend possible.
 
+The GTK host is split by responsibility:
+
+| Module | Owns |
+|---|---|
+| `gtk/mod.rs` | `Runtime`, `GtkHost`, layer/keyboard mapping, output geometry |
+| `gtk/surfaces.rs` | window creation, layer-shell properties, surface updates |
+| `gtk/input.rs` | pointer button and key mapping, event controllers |
+| `gtk/render.rs` | cairo surface creation and device-pixel painting |
+| `gtk/frame.rs` | the 16 ms timer, input queue, settings, clock, scale, drawing |
+| `gtk/session.rs` | GTK start, control channel, application activation, shutdown |
+
+None of the other crates depend on these modules.
+
 ## Session startup
 
 1. `cobalt-session` parses its arguments and reads the settings file
@@ -38,14 +52,19 @@ and what makes a second backend possible.
    in because of a bad settings file.
 2. It builds the application catalog from the XDG application directories. Only
    entries with a real command are marked launchable.
-3. It creates the host. On Linux that is `GtkHost`; anywhere else, or with
+3. On Linux it reads the first monitor from GDK: the logical size and the
+   scale factor. `--width`, `--height` and `--scale` override it. Without them the
+   session follows the output once a second, so a scale or resolution change
+   reaches the desktop without a restart. It also starts in the compositor's
+   dark or light preference instead of flashing the default.
+4. It creates the host. On Linux that is `GtkHost`; anywhere else, or with
    `--headless`, it is `HeadlessHost`.
-4. `Session::start` asks the host for the compositor capabilities. Without
+5. `Session::start` asks the host for the compositor capabilities. Without
    `zwlr_layer_shell_v1` the session stops with a reason instead of drawing into
    nothing.
-5. `system-wayland::surface_specs` turns the shell layout into one surface plan
+6. `system-wayland::surface_specs` turns the shell layout into one surface plan
    per component. The host creates them.
-6. Every surface is marked dirty, drawn once and presented.
+7. Every surface is marked dirty, drawn once and presented.
 
 ## Surface management
 
@@ -102,13 +121,38 @@ minute and an animation step mark the surfaces they touch. `Session::render`
 returns how many surfaces it drew, so "unchanged surfaces are not redrawn" is a
 test, not a claim.
 
+### Device pixels and scale
+
+The layout stays in logical pixels. `Canvas::with_scale` allocates a pixmap at
+`width * scale` by `height * scale`, scales every shape through one tiny-skia
+transform, and rasterises text and icons at the device size. `SurfaceImage` keeps
+the device width and height, so the host does not have to guess. The GTK draw
+function paints the buffer with `1 / scale`, because GTK's cairo context is
+already in logical units: one buffer pixel then reaches one device pixel.
+
+The wallpaper cache is keyed on the scale as well as the palette, screen size and
+blur setting. A scale change rebuilds it. At 1600 x 900 and scale 2 the cache is
+still 5.76 MB, because the logical screen is 800 x 450 and the buffer is
+1600 x 900.
+
+Fractional scale is the remaining gap: GDK reports an integer monitor scale, so
+125% and 150% outputs snap to a whole factor (known issue 7).
+
 ## Input handling
 
 Pointer and key events are plain data (`input::PointerEvent`, `input::KeyEvent`).
 The GTK backend converts `GestureClick`, `EventControllerMotion`,
 `EventControllerScroll` and `EventControllerKey` events into them and pushes them
 into a queue; a 16 ms timer drains the queue, applies the events, ticks the
-animations and draws.
+animations and draws. `GestureClick` accepts every pointer button, not only the
+primary, so the session's right-click path is reachable.
+
+On a wlroots compositor, `cobalt-input-probe` creates a
+`zwlr_virtual_pointer_v1` device and keeps it alive while it reads commands. The
+compositor adds a pointer to the seat, GTK binds it and the normal event path runs.
+This is how pointer input was verified on headless sway; it is a virtual device,
+not a physical mouse (known issue 5). `COBALT_LOG_INPUT=1` prints each event and
+the action it produced; `COBALT_LOG_PERF=1` prints the counters every 300 frames.
 
 - **Hit testing** goes launcher first (search field, tiles, then the backdrop),
   then panel items, dock icons, notification and widget. It uses the same
@@ -142,7 +186,9 @@ with mode 0600. The socket carries one word and a one-word answer. It needs no
 D-Bus service and no privilege. `Control::Toggle` reaches the frame timer, which
 calls the same `Session::toggle_launcher` that the Super key uses. A socket left
 behind by a session that stopped badly is removed at the next start, and the
-socket is deleted on a clean exit.
+socket is deleted on a clean exit. If the compositor dies, GTK exits without
+running destructors and the socket stays on disk; the next start removes the
+socket that does not answer and binds its own (verified, known issue 24).
 
 ## Configuration propagation
 
@@ -179,9 +225,10 @@ individually. `system-wayland` does that check properly for any other backend.
 
 1. The GTK host and the Appearance window were built and run on Ubuntu 26.04 with
    sway 1.11 (headless, software rendering). They were not tried on Fedora or
-   KWin, and pointer input on a live surface is unverified. See
-   `docs/known-issues.md`.
-2. Surfaces are one pixel per logical pixel. There is no high-DPI buffer scale.
+   KWin. Pointer and keyboard input were verified through compositor virtual
+   devices, not hardware. See `docs/known-issues.md`.
+2. Whole-number scale factors work and a live 2x to 1x change was verified.
+   Fractional scaling and per-monitor layout are not implemented.
 3. The dock's auto-hide is a setting that the layout honours as "reserve no
    space"; it does not slide in when the pointer touches the edge.
 4. The wallpaper is generated by the renderer. A photographic wallpaper cannot be
@@ -191,3 +238,4 @@ individually. `system-wayland` does that check properly for any other backend.
 6. Animations exist for the launcher only.
 7. The global shortcut belongs to the compositor. The session only offers the
    `--toggle` and `--quit` commands and does not install a binding itself.
+8. A compositor disconnect leaves the control socket until the next start.

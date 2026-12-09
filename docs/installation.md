@@ -12,8 +12,10 @@ downloads a file that does not work.
   `cargo run -p session-host --bin cobalt-session -- --headless`
   (see `docs/development.md`).
 - The image definition is `os/image/Containerfile`. It is written but never
-  built: the development machine has no `podman`. It now includes KWin, SDDM and
-  a Wayland session file.
+  built: the development machine has no `podman`, `docker` or `buildah`. Every
+  package name and the Fedora 45 base tag were checked against the Fedora package
+  index. It includes KWin, SDDM, the Weston Wayland greeter and a Cobalt OS
+  session file.
 
 ## Running the desktop today, without an image
 
@@ -29,18 +31,26 @@ cargo build --release -p session-host -p appearance
 ```
 
 The session appears as a panel, a dock and a widget over the desktop of the
-compositor you are already running. Super or the Activities button opens the
-launcher. `./target/release/appearance` opens the settings window, and changes
-reach the panel and dock while it is open.
+compositor you are already running. The Activities button opens the launcher.
+`./target/release/appearance` opens the settings window, and changes reach the
+panel and dock while it is open. The session reads the output size and whole
+scale factor from the compositor, so `--width`, `--height` and `--scale` are only
+needed for a test.
 
 Requirements: a Wayland session whose compositor implements
 `zwlr_layer_shell_v1`. KWin, sway, Hyprland, labwc, river, Wayfire and COSMIC do.
 GNOME does not; the session stops with a message that says so.
 
+High-DPI works at whole scale factors. On a 2x output the surfaces are logical
+and the pixel buffers are twice the size; `grim` captures the physical pixels.
+Fractional scaling and per-monitor layout are not implemented yet.
+
 **The Fedora path has not been done yet.** The session host was built and run on
-Ubuntu 26.04.1 LTS with sway 1.11 (headless, software rendering); the package
-commands above are Fedora's and were not exercised. See `docs/known-issues.md`
-item 1 for exactly what that means.
+Ubuntu 26.04.1 LTS with sway 1.11 (headless, software rendering). Pointer and
+keyboard input were verified through compositor virtual devices; there is no
+physical input hardware in WSL2. The package commands above are Fedora's and were
+not exercised. See `docs/known-issues.md` items 1 and 5 for exactly what that
+means.
 
 ## Planned installation path
 
