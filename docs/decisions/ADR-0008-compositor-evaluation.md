@@ -89,7 +89,7 @@ libadwaita 1.9.1, libgtk4-layer-shell 1.3.0.
 | Keyboard focus for the launcher | Works: typing with `wtype` filtered the results, arrow/Home/End moved the selection, Tab moved focus, Enter and Escape worked |
 | Pointer input | Works through `cobalt-input-probe`, a `zwlr_virtual_pointer_v1` device: panel hover, launcher click, dock hover/click and right-click close all reached GTK at the expected coordinates |
 | High-DPI | A 2x 1600 x 900 output gave 800 x 450 logical surfaces and 1600 x 900 buffers; a live scale change back to 1x recreated every surface |
-| Idle CPU and memory | 0.20% of one core and 67,340 KiB RSS at 1600 x 900, software rendering |
+| Idle CPU and memory | 0.20% to 0.40% of one core and 67,184 to 67,340 KiB RSS at 1600 x 900, software rendering |
 | Input latency and GPU frame time | **Not measured**: software rendering only, and the pointer is a virtual device |
 | Real screenshots | `out/live/*.png` (`grim`) |
 

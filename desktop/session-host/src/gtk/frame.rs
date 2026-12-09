@@ -17,7 +17,6 @@ use gtk4::prelude::*;
 use crate::config_watch::ConfigWatcher;
 use crate::control::{Command, CommandQueue};
 use crate::session::Session;
-use crate::SessionError;
 use system_config::SettingsStore;
 
 use super::input::HostInput;
@@ -111,8 +110,8 @@ pub(super) fn start(
                 }
             }
         }
-        // Once a second: follow the compositor's dark preference and, when the
-        // user did not pin a size, the output's logical size and scale.
+        // Once a second: follow GTK's dark preference and, when the user did
+        // not pin a size, the output's logical size and scale.
         if frame.is_multiple_of(64) {
             if let Some(settings) = gtk::Settings::default() {
                 let prefers_dark = settings.is_gtk_application_prefer_dark_theme();
@@ -122,8 +121,16 @@ pub(super) fn start(
             }
             if follow_output {
                 if let Some((width, height, scale)) = output_geometry() {
-                    if let Err(error) = session.resize((width, height), scale) {
-                        eprintln!("cobalt-session: cannot follow the output: {error}");
+                    match session.resize((width, height), scale) {
+                        Ok(outcome) if !outcome.redraw.is_empty() => {
+                            eprintln!(
+                                "cobalt-session: output {width}x{height} at scale {scale} (resized)"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("cobalt-session: cannot follow the output: {error}");
+                        }
                     }
                 }
             }
@@ -156,18 +163,10 @@ pub(super) fn start(
                 session.wallpaper_bytes()
             );
         }
-        match session.render() {
-            Ok(_) => {}
-            Err(SessionError::Host(error)) => {
-                eprintln!("cobalt-session: cannot draw the desktop: {error}");
-                application.quit();
-                return gtk::glib::ControlFlow::Break;
-            }
-            Err(error) => {
-                eprintln!("cobalt-session: cannot draw the desktop: {error}");
-                application.quit();
-                return gtk::glib::ControlFlow::Break;
-            }
+        if let Err(error) = session.render() {
+            eprintln!("cobalt-session: cannot draw the desktop: {error}");
+            application.quit();
+            return gtk::glib::ControlFlow::Break;
         }
         frame = frame.wrapping_add(1);
         gtk::glib::ControlFlow::Continue

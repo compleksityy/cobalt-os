@@ -302,17 +302,17 @@ frame times.
 | Measurement | Value | How |
 |---|---:|---|
 | Startup to first rendered desktop | 223, 264 and 428 ms | three scale-1 runs, log line `ready in`; 428 ms was the first run after a rebuild |
-| Idle CPU over five seconds | 0.20% | `/proc/<pid>/stat` delta |
-| Memory (RSS) | 67,340 KiB | `/proc/<pid>/status` |
+| Idle CPU over five seconds | 0.20% to 0.40% | two `/proc/<pid>/stat` deltas |
+| Memory (RSS) | 67,184 to 67,340 KiB | `/proc/<pid>/status`, two samples |
 | Wallpaper cache | 5,760,000 bytes | 1600 x 900 x 4 |
 | Cache builds / reuses | 1 / 26 to 31 | live perf log |
-| Pointer or key handling | 0.6 to 0.8 ms per event | `input_time_us` / events |
+| Pointer or key handling | 0.7 to 1.9 ms per event | `input_time_us` / events, three logged runs |
 | Unchanged frame | 0 surfaces, 0 presents | dirty tracking |
 
 The first wallpaper blur dominates startup. The 60 Hz timer wakes the loop even
-when nothing is dirty; the measured idle cost is 0.20% of one core. There is no
-GPU path yet (ADR-0003). Input time here is the session's handling cost, not the
-compositor-to-photon latency.
+when nothing is dirty; two five-second samples measured 0.20% and 0.40% of one
+core. There is no GPU path yet (ADR-0003). Input time here is the session's
+handling cost, not the compositor-to-photon latency.
 
 ## Adding an icon
 

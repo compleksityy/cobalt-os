@@ -110,7 +110,7 @@ cat "$OUT/second.log"
 ls -l "$OUT"
 
 if grep -q 'settings applied' "$OUT/session.log" \
-    && grep -q 'refused' "$OUT/second.log"; then
+    && grep -q 'already listening' "$OUT/second.log"; then
     echo "PASS live settings and second-session refusal"
 else
     echo "FAIL a reliability check did not appear in the logs"

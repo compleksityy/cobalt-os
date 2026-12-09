@@ -80,7 +80,8 @@ pub fn run(runtime: Runtime) -> Result<(), String> {
             let host = GtkHost::new(application, capabilities.clone());
             let queue = host.queue();
             let mut session = Session::new(host, runtime.settings, runtime.catalog, screen, scale);
-            // Start in the compositor's colour scheme instead of flashing dark.
+            // Start in GTK's dark preference instead of flashing dark. This is
+            // the GTK setting, not a tested desktop-portal colour scheme.
             if let Some(settings) = gtk::Settings::default() {
                 let _ = session.set_prefers_dark(settings.is_gtk_application_prefer_dark_theme());
             }

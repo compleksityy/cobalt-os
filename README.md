@@ -38,7 +38,7 @@ All original software in this repository is written in Rust.
 | Glass renderer: blur, tint, border, highlight, type (`system-ui`) | Works, tested |
 | Desktop shell: panel, dock, launcher, notification, widget (`desktop/shell`) | Works, renders PNG |
 | Surface plan: roles, layers, anchors, capabilities (`system-wayland`) | Works, tested |
-| Session host: lifecycle, input, dirty surfaces, settings reload (`desktop/session-host`) | Core works and is tested; the GTK host runs on sway 1.11 (headless), with pointer, hover, click and keyboard input verified |
+| Session host: lifecycle, input, dirty surfaces, settings reload (`desktop/session-host`) | Core works and is tested; the GTK host runs on sway 1.11 (headless), with pointer and keyboard input verified through compositor virtual devices |
 | High-DPI rendering | Device-pixel buffers at whole scale factors; a live 2x output and a scale change were verified on sway |
 | Appearance application, first GTK 4 app (`applications/appearance`) | 28 controls; the GTK 4 window was opened from the launcher on sway |
 | Welcome prototype (`applications/welcome`) | Works, renders PNG |

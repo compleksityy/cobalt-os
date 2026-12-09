@@ -55,8 +55,9 @@ None of the other crates depend on these modules.
 3. On Linux it reads the first monitor from GDK: the logical size and the
    scale factor. `--width`, `--height` and `--scale` override it. Without them the
    session follows the output once a second, so a scale or resolution change
-   reaches the desktop without a restart. It also starts in the compositor's
-   dark or light preference instead of flashing the default.
+   reaches the desktop without a restart. It also starts in GTK's dark or light
+   preference instead of flashing the default. A desktop-portal colour scheme
+   is not tested.
 4. It creates the host. On Linux that is `GtkHost`; anywhere else, or with
    `--headless`, it is `HeadlessHost`.
 5. `Session::start` asks the host for the compositor capabilities. Without
