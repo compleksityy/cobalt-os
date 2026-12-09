@@ -29,7 +29,7 @@ All original software in this repository is written in Rust.
 
 | Part | State |
 |---|---|
-| Cargo workspace, lints, CI | Works: format, clippy, 200 tests |
+| Cargo workspace, lints, CI | Works: format, clippy, 207 tests |
 | Design tokens, palettes, glass presets (`system-theme`) | Works, tested |
 | Settings model, validation, atomic save (`system-config`) | Works, tested |
 | Motion engine, reduced motion (`system-anim`) | Works, tested |
@@ -59,7 +59,8 @@ The GTK hosts plug into it on Linux.
 - `17-launched.png` — the Appearance GTK 4 window, started from the launcher.
 - `14-open.png`, `15-typed.png` — the launcher opened with
   `cobalt-session --toggle`, then filtered by typing.
-- `04-dock.png` — panel, dock, widget and wallpaper with real application names.
+- `04-dock.png` — panel, dock, widget and wallpaper; the dock is filled from the
+  real application catalog.
 
 These are not renders of a PNG buffer. They are captures of the compositor's
 output. What they do not prove is in `docs/known-issues.md`: Fedora, KWin, a GPU,

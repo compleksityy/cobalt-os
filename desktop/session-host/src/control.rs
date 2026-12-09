@@ -12,7 +12,9 @@
 //! library, no D-Bus service and no root. It is created with owner-only
 //! permissions, so only the logged-in user can talk to their own desktop.
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// What a client can ask a running session to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +42,16 @@ impl Command {
     }
 }
 
+/// The most a client may send. The protocol is one short word.
+const MAX_COMMAND_BYTES: u64 = 64;
+
+/// How long the listener waits for a client to send its word.
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Commands waiting for the frame timer. The timer drains it; the socket thread
+/// only fills it.
+pub type CommandQueue = Arc<Mutex<VecDeque<Command>>>;
+
 /// The socket the session listens on.
 ///
 /// `$XDG_RUNTIME_DIR` is a per-user directory that the system creates and
@@ -52,22 +64,116 @@ pub fn socket_path() -> PathBuf {
     dir.join("cobalt-session.sock")
 }
 
+/// The listening end of the control channel.
+///
+/// The server owns the socket file: it refuses to replace a socket that still
+/// answers, removes a stale one, and deletes its own file when it is dropped.
+/// Clients speak one line and get one line back.
+#[derive(Debug)]
+pub struct ControlServer {
+    path: PathBuf,
+    commands: CommandQueue,
+}
+
+impl ControlServer {
+    /// Listen in this user's runtime directory.
+    pub fn start() -> Result<Self, String> {
+        Self::start_at(socket_path())
+    }
+
+    /// Listen on one path. Tests use a temporary directory.
+    pub fn start_at(path: PathBuf) -> Result<Self, String> {
+        // A socket file can outlive the session that made it. A live one answers
+        // a connection; a stale one does not and may be removed. Removing the
+        // file unconditionally would cut off the session that is still running.
+        if path.exists() {
+            if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                return Err(format!(
+                    "another session is already listening on {}",
+                    path.display()
+                ));
+            }
+            std::fs::remove_file(&path)
+                .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
+        }
+
+        let listener = std::os::unix::net::UnixListener::bind(&path)
+            .map_err(|error| format!("cannot listen on {}: {error}", path.display()))?;
+        // Only the logged-in user may drive their own desktop.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|error| format!("cannot protect {}: {error}", path.display()))?;
+        }
+
+        let commands: CommandQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let thread_commands = commands.clone();
+        std::thread::spawn(move || serve(&listener, &thread_commands));
+        Ok(Self { path, commands })
+    }
+
+    /// The queue the frame timer drains.
+    pub fn commands(&self) -> CommandQueue {
+        self.commands.clone()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ControlServer {
+    fn drop(&mut self) {
+        // Only this server bound the path, so only this server removes it.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Answer clients one at a time until the listener is closed.
+fn serve(listener: &std::os::unix::net::UnixListener, commands: &CommandQueue) {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        // A client that connects and says nothing must not block every later
+        // command. The read gives up quickly and the connection is answered.
+        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+        let mut word = String::new();
+        {
+            let mut reader = BufReader::new((&stream).take(MAX_COMMAND_BYTES));
+            let _ = reader.read_line(&mut word);
+        }
+        let answer = match Command::parse(&word) {
+            Some(command) => {
+                commands
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push_back(command);
+                "ok"
+            }
+            None => "unknown command",
+        };
+        let _ = stream.write_all(format!("{answer}\n").as_bytes());
+    }
+}
+
 /// Send one command to a session on `path`.
 #[cfg(unix)]
-pub fn send_to(path: &std::path::Path, command: Command) -> Result<String, String> {
+pub fn send_to(path: &Path, command: Command) -> Result<String, String> {
     use std::io::{Read, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(path)
         .map_err(|error| format!("no running session at {}: {error}", path.display()))?;
     stream
         .write_all(format!("{}\n", command.word()).as_bytes())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("cannot send to {}: {error}", path.display()))?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .ok();
     let mut answer = String::new();
     stream
         .read_to_string(&mut answer)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("no answer from {}: {error}", path.display()))?;
     Ok(answer.trim().to_string())
 }
 
@@ -80,6 +186,7 @@ pub fn send(command: Command) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
 
     #[test]
     fn a_command_round_trips_through_its_word() {
@@ -96,34 +203,81 @@ mod tests {
         let path = socket_path();
         assert_eq!(path.file_name().unwrap(), "cobalt-session.sock");
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-            assert_eq!(path.parent().unwrap(), std::path::Path::new(&dir));
+            assert_eq!(path.parent().unwrap(), Path::new(&dir));
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_client_reaches_a_listening_session_and_gets_an_answer() {
-        use std::io::{Read, Write};
+    fn a_server_answers_and_queues_the_command() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("control.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let server_path = path.clone();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 64];
-            let read = stream.read(&mut buf).unwrap();
-            stream.write_all(b"ok\n").unwrap();
-            // `read` returns once the client's word has arrived; the client waits
-            // for the answer, so it does not close its side first.
-            String::from_utf8_lossy(&buf[..read]).to_string()
-        });
-        let answer = send_to(&path, Command::Toggle).unwrap();
-        assert_eq!(answer, "ok");
-        assert_eq!(server.join().unwrap(), "toggle\n");
-        assert!(server_path.exists());
+        let server = ControlServer::start_at(path.clone()).expect("server");
+        assert_eq!(send_to(&path, Command::Toggle).unwrap(), "ok");
+        assert_eq!(send_to(&path, Command::Quit).unwrap(), "ok");
+
+        let queue_handle = server.commands();
+        let mut queue = queue_handle.lock().unwrap();
+        let commands: Vec<Command> = queue.drain(..).collect();
+        assert_eq!(commands, vec![Command::Toggle, Command::Quit]);
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn a_second_server_refuses_to_cut_off_a_live_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let _server = ControlServer::start_at(path.clone()).expect("first server");
+        let error = ControlServer::start_at(path.clone()).unwrap_err();
+        assert!(error.contains("already listening"), "{error}");
+        // The first session still answers.
+        assert_eq!(send_to(&path, Command::Toggle).unwrap(), "ok");
+    }
+
+    #[test]
+    fn a_stale_socket_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let dead = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        drop(dead);
+        assert!(path.exists());
+        let _server = ControlServer::start_at(path.clone()).expect("replace the stale socket");
+        assert_eq!(send_to(&path, Command::Toggle).unwrap(), "ok");
+    }
+
+    #[test]
+    fn a_silent_client_does_not_block_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let _server = ControlServer::start_at(path.clone()).expect("server");
+        let _silent = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        assert_eq!(send_to(&path, Command::Toggle).unwrap(), "ok");
+    }
+
+    #[test]
+    fn an_unknown_word_gets_an_answer_and_queues_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let server = ControlServer::start_at(path.clone()).expect("server");
+        let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        stream.write_all(b"reboot\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer.trim(), "unknown command");
+        assert!(server.commands().lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_owner_can_use_the_socket_and_dropping_removes_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        {
+            let _server = ControlServer::start_at(path.clone()).expect("server");
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(!path.exists(), "a clean exit removes its own socket");
+    }
+
     #[test]
     fn a_missing_session_gives_a_clear_error() {
         let dir = tempfile::tempdir().unwrap();

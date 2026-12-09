@@ -1103,6 +1103,18 @@ mod tests {
     }
 
     #[test]
+    fn a_dock_with_no_installed_pin_falls_back_to_the_first_applications() {
+        let mut s = Settings::default();
+        s.desktop.dock.pinned = vec!["org.example.NotInstalled".into()];
+        let m = model();
+        let apps = pinned_apps(&s, &m);
+        assert_eq!(apps.len(), m.apps.len().min(DOCK_FALLBACK));
+        assert!(!apps.is_empty(), "the dock would be an empty card");
+        let l = layout(1920.0, 1080.0, &s, &m);
+        assert_eq!(l.dock_icons.len(), apps.len());
+    }
+
+    #[test]
     fn the_dock_follows_the_pinned_order() {
         let mut s = Settings::default();
         s.desktop.dock.pinned = vec!["org.cmplx.Terminal".into(), "org.cmplx.Files".into()];

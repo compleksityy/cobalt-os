@@ -129,8 +129,9 @@ cargo run -p session-host --bin cobalt-session
 ```
 
 What it does: creates the wallpaper, widget, notification, panel and dock
-surfaces, redraws them when the settings change, and opens the launcher on Super
-or on a click on the Activities button.
+surfaces, redraws them when the settings change, and opens the launcher when the
+compositor runs `cobalt-session --toggle`. Super also toggles the launcher while
+it holds the keyboard, but a panel cannot receive a global shortcut on its own.
 
 A layer-shell panel cannot receive a global shortcut: only the focused client
 gets key events, and the panel is not focused. The compositor owns the shortcut

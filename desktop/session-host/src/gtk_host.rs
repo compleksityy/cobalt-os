@@ -20,7 +20,6 @@ use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use gtk4 as gtk;
@@ -31,7 +30,7 @@ use gtk4_layer_shell::{
 
 use crate::apps::AppCatalog;
 use crate::config_watch::ConfigWatcher;
-use crate::control::Command;
+use crate::control::{Command, CommandQueue, ControlServer};
 use crate::host::{HostError, SurfaceHost};
 use crate::input::{Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent};
 use crate::render::SurfaceImage;
@@ -367,57 +366,6 @@ fn map_key(keyval: gtk::gdk::Key) -> Option<Key> {
     })
 }
 
-/// Commands that arrive from `cobalt-session --toggle` and `--quit`.
-type ControlQueue = Arc<Mutex<VecDeque<Command>>>;
-
-/// Listen for control commands for as long as the session runs.
-///
-/// The listener lives on its own thread because it only fills a queue; the frame
-/// timer applies the commands. A socket left behind by a session that stopped
-/// without cleaning up is removed first, so a restart always gets a fresh one.
-fn spawn_control_server(commands: ControlQueue) -> Option<PathBuf> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
-
-    let path = crate::control::socket_path();
-    let _ = std::fs::remove_file(&path);
-    let listener = match std::os::unix::net::UnixListener::bind(&path) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!(
-                "cobalt-session: cannot listen on {}: {error}",
-                path.display()
-            );
-            return None;
-        }
-    };
-    // Only the logged-in user may drive their own desktop.
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let mut word = String::new();
-            {
-                let mut reader = BufReader::new(&stream);
-                let _ = reader.read_line(&mut word);
-            }
-            let answer = match Command::parse(&word) {
-                Some(command) => {
-                    commands
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .push_back(command);
-                    "ok"
-                }
-                None => "unknown command",
-            };
-            let _ = (&stream).write_all(format!("{answer}\n").as_bytes());
-        }
-    });
-    Some(path)
-}
-
 /// Start the desktop session on the running compositor.
 pub fn run(runtime: Runtime) -> Result<(), String> {
     // GTK must be initialised before libgtk4-layer-shell can answer whether the
@@ -434,8 +382,20 @@ pub fn run(runtime: Runtime) -> Result<(), String> {
 
     let cell: Rc<RefCell<Option<Session<GtkHost>>>> = Rc::new(RefCell::new(None));
     let pending = Rc::new(RefCell::new(Some(runtime)));
-    let commands: ControlQueue = Arc::new(Mutex::new(VecDeque::new()));
-    let control_socket = spawn_control_server(commands.clone());
+    // A second session cannot own the control socket. GTK forwards its
+    // activation to the first one anyway, so this session only loses the
+    // channel; the session that is already running keeps it.
+    let control = match ControlServer::start() {
+        Ok(server) => Some(server),
+        Err(error) => {
+            eprintln!("cobalt-session: control channel: {error}");
+            None
+        }
+    };
+    let commands: CommandQueue = control
+        .as_ref()
+        .map(ControlServer::commands)
+        .unwrap_or_default();
 
     {
         let cell = cell.clone();
@@ -478,9 +438,7 @@ pub fn run(runtime: Runtime) -> Result<(), String> {
     // The session parses its own arguments (`--settings`, `--width`, ...), so GTK
     // must not parse the process arguments again and reject them.
     application.run_with_args::<&str>(&[]);
-    if let Some(path) = control_socket {
-        let _ = std::fs::remove_file(path);
-    }
+    drop(control);
     if let Some(mut session) = cell.borrow_mut().take() {
         if let Err(error) = session.shutdown() {
             eprintln!("cobalt-session: shutdown reported {error}");
@@ -494,7 +452,7 @@ fn start_timers(
     application: &gtk::Application,
     cell: &Rc<RefCell<Option<Session<GtkHost>>>>,
     queue: Rc<RefCell<VecDeque<HostInput>>>,
-    commands: ControlQueue,
+    commands: CommandQueue,
     settings_path: PathBuf,
 ) {
     let mut watcher = ConfigWatcher::new(SettingsStore::new(settings_path));

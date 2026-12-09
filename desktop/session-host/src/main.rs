@@ -361,8 +361,14 @@ fn send_command(command: CommandLine) -> Result<(), String> {
             CommandLine::Toggle => Command::Toggle,
             CommandLine::Quit => Command::Quit,
         };
-        println!("{}", send(command)?);
-        Ok(())
+        let answer = send(command)?;
+        if answer == "ok" {
+            println!("{answer}");
+            Ok(())
+        } else {
+            // A new session may answer with a word this binary does not know.
+            Err(format!("the session answered {answer:?}"))
+        }
     }
     #[cfg(not(unix))]
     {
@@ -421,7 +427,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("cobalt-session: {error}");
-            if !args.headless {
+            if args.command.is_none() && !args.headless {
                 eprintln!("the desktop was not started.");
             }
             ExitCode::FAILURE

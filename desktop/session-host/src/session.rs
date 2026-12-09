@@ -123,7 +123,7 @@ pub struct PerfCounters {
     pub input_time_us: u64,
     /// Times the whole-screen backdrop had to be drawn again.
     pub wallpaper_builds: u64,
-    /// Times a surface reused the cached backdrop instead of drawing it.
+    /// Render calls that found the cached backdrop ready and did not draw it.
     pub wallpaper_reuses: u64,
 }
 
@@ -274,13 +274,6 @@ impl<H: SurfaceHost> Session<H> {
         self.wallpaper.bytes()
     }
 
-    /// Drop the cached backdrop, for example after the wallpaper itself
-    /// changes. The next render draws it again.
-    pub fn invalidate_wallpaper(&mut self) {
-        self.wallpaper.clear();
-        self.dirty.insert(Role::Wallpaper);
-    }
-
     pub fn host(&self) -> &H {
         &self.host
     }
@@ -345,13 +338,7 @@ impl<H: SurfaceHost> Session<H> {
         // pixels. Take the cache out so the borrow of it does not overlap the
         // mutable borrow of the host below, then put it back.
         let mut wallpaper = std::mem::take(&mut self.wallpaper);
-        if wallpaper.ensure(
-            &theme,
-            &self.settings,
-            self.prefers_dark,
-            self.screen,
-            self.scale,
-        ) {
+        if wallpaper.ensure(&theme, &self.settings, self.screen, self.scale) {
             self.perf.wallpaper_builds += 1;
         } else {
             self.perf.wallpaper_reuses += 1;

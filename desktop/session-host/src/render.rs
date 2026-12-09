@@ -11,7 +11,7 @@
 use crate::launcher::LauncherState;
 use shell::{DesktopLayout, Hover, LauncherView, ShellModel};
 use system_config::Settings;
-use system_theme::Theme;
+use system_theme::{GlassParams, Palette, ResolvedMode, Theme};
 use system_ui::{Canvas, Rect};
 use system_wayland::Role;
 
@@ -93,10 +93,15 @@ pub struct Scene<'a> {
 
 /// What the backdrop was drawn from. A change in any of these makes the cached
 /// pixels wrong, so the cache is rebuilt.
+///
+/// Only the parts of the theme the wallpaper is painted from are in the key. A
+/// typography or radius change keeps the pixels valid, so it must not cost a new
+/// 90 px blur.
 #[derive(Clone, PartialEq)]
 struct WallpaperKey {
-    theme: Theme,
-    dark: bool,
+    palette: Palette,
+    glass: GlassParams,
+    mode: ResolvedMode,
     screen: (u32, u32),
     scale_milli: i32,
     blur: bool,
@@ -121,15 +126,15 @@ impl WallpaperCache {
         &mut self,
         theme: &Theme,
         settings: &Settings,
-        dark: bool,
         screen: (f32, f32),
         scale: f32,
     ) -> bool {
         // Opaque glass hides the blur, so reduced transparency skips it.
         let blur = !settings.accessibility.reduce_transparency;
         let key = WallpaperKey {
-            theme: theme.clone(),
-            dark,
+            palette: theme.palette,
+            glass: theme.glass,
+            mode: theme.mode,
             screen: (
                 screen.0.round().max(1.0) as u32,
                 screen.1.round().max(1.0) as u32,
@@ -371,7 +376,7 @@ mod tests {
         let (settings, theme, model, layout, launcher) = setup();
         let hover = Hover::default();
         let mut cache = WallpaperCache::default();
-        assert!(cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        assert!(cache.ensure(&theme, &settings, (1280.0, 720.0), 1.0));
         let background = cache.canvas().expect("backdrop");
         let mut cached = scene(&theme, &settings, &model, &layout, &launcher, &hover);
         cached.background = Some(background);
@@ -389,7 +394,7 @@ mod tests {
         let (settings, theme, model, layout, launcher) = setup();
         let hover = Hover::default();
         let mut cache = WallpaperCache::default();
-        assert!(cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        assert!(cache.ensure(&theme, &settings, (1280.0, 720.0), 1.0));
         let mut cached = scene(&theme, &settings, &model, &layout, &launcher, &hover);
         cached.background = cache.canvas();
         let with_cache = render_surface(&cached, Role::Panel).expect("panel");
@@ -402,16 +407,16 @@ mod tests {
     fn the_cache_is_reused_until_something_it_depends_on_changes() {
         let (mut settings, theme, _, _, _) = setup();
         let mut cache = WallpaperCache::default();
-        assert!(cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
-        assert!(!cache.ensure(&theme, &settings, true, (1280.0, 720.0), 1.0));
+        assert!(cache.ensure(&theme, &settings, (1280.0, 720.0), 1.0));
+        assert!(!cache.ensure(&theme, &settings, (1280.0, 720.0), 1.0));
         assert_eq!(cache.bytes(), 1280 * 720 * 4);
         // A resize invalidates it.
-        assert!(cache.ensure(&theme, &settings, true, (1920.0, 1080.0), 1.0));
+        assert!(cache.ensure(&theme, &settings, (1920.0, 1080.0), 1.0));
         assert_eq!(cache.bytes(), 1920 * 1080 * 4);
         // So does turning transparency off, because the blur is skipped then.
         settings.accessibility.reduce_transparency = true;
         let plain = settings.theme(true);
-        assert!(cache.ensure(&plain, &settings, true, (1920.0, 1080.0), 1.0));
+        assert!(cache.ensure(&plain, &settings, (1920.0, 1080.0), 1.0));
         // And the pixel content really differs without the blur.
         let blurred = {
             let mut c = Canvas::with_scale(64, 64, 1.0);
@@ -424,6 +429,19 @@ mod tests {
             c
         };
         assert_ne!(blurred.pixmap().data(), flat.pixmap().data());
+    }
+
+    #[test]
+    fn a_typography_change_keeps_the_cached_backdrop() {
+        let (settings, theme, _, _, _) = setup();
+        let mut cache = WallpaperCache::default();
+        assert!(cache.ensure(&theme, &settings, (1280.0, 720.0), 1.0));
+        let mut retyped = theme.clone();
+        retyped.typography.base_size += 1.0;
+        assert!(
+            !cache.ensure(&retyped, &settings, (1280.0, 720.0), 1.0),
+            "a font size has no effect on the wallpaper"
+        );
     }
 
     #[test]
