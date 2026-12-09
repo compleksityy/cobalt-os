@@ -30,9 +30,9 @@ struct Args {
     headless: bool,
     out: PathBuf,
     settings: Option<PathBuf>,
-    width: f32,
-    height: f32,
-    scale: f32,
+    width: Option<f32>,
+    height: Option<f32>,
+    scale: Option<f32>,
     demo_apps: bool,
     scripted_input: bool,
 }
@@ -44,9 +44,9 @@ impl Default for Args {
             headless: false,
             out: PathBuf::from("out/session"),
             settings: None,
-            width: 1920.0,
-            height: 1080.0,
-            scale: 1.0,
+            width: None,
+            height: None,
+            scale: None,
             demo_apps: false,
             scripted_input: true,
         }
@@ -59,9 +59,9 @@ cobalt-session [options]
   --headless          Draw the surfaces to PNG instead of using the compositor
   --out DIR           Where to write the PNG files and report.json (out/session)
   --settings FILE     Read settings from FILE instead of the default location
-  --width N           Screen width in logical pixels (1920)
-  --height N          Screen height in logical pixels (1080)
-  --scale N           Device pixel ratio (1.0)
+  --width N           Screen width in logical pixels (the output, or 1920)
+  --height N          Screen height in logical pixels (the output, or 1080)
+  --scale N           Device pixel ratio (the output, or 1.0)
   --demo-apps         Use a temporary application catalog, for a preview
   --no-scripted-input Do not feed the preview session any input
   --toggle            Ask the running session to open or close its launcher
@@ -79,9 +79,9 @@ fn parse_args() -> Result<Args, String> {
             "--headless" => args.headless = true,
             "--out" => args.out = PathBuf::from(value()?),
             "--settings" => args.settings = Some(PathBuf::from(value()?)),
-            "--width" => args.width = value()?.parse().map_err(|_| "bad width")?,
-            "--height" => args.height = value()?.parse().map_err(|_| "bad height")?,
-            "--scale" => args.scale = value()?.parse().map_err(|_| "bad scale")?,
+            "--width" => args.width = Some(value()?.parse().map_err(|_| "bad width")?),
+            "--height" => args.height = Some(value()?.parse().map_err(|_| "bad height")?),
+            "--scale" => args.scale = Some(value()?.parse().map_err(|_| "bad scale")?),
             "--demo-apps" => args.demo_apps = true,
             "--no-scripted-input" => args.scripted_input = false,
             "--toggle" => args.command = Some(CommandLine::Toggle),
@@ -97,8 +97,13 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    if args.width < 320.0 || args.height < 240.0 {
-        return Err("the screen must be at least 320 by 240 logical pixels".into());
+    if args.width.is_some() != args.height.is_some() {
+        return Err("--width and --height must be given together".into());
+    }
+    if let (Some(width), Some(height)) = (args.width, args.height) {
+        if width < 320.0 || height < 240.0 {
+            return Err("the screen must be at least 320 by 240 logical pixels".into());
+        }
     }
     Ok(args)
 }
@@ -238,6 +243,9 @@ fn scripted_input(session: &mut Session<HeadlessHost>) -> Result<Vec<String>, St
 }
 
 fn run_headless(args: &Args) -> Result<(), String> {
+    let width = args.width.unwrap_or(1920.0);
+    let height = args.height.unwrap_or(1080.0);
+    let scale = args.scale.unwrap_or(1.0);
     let started = Instant::now();
     let (settings, store) = load_settings(args.settings.as_ref());
     let (catalog, demo_dir) = if args.demo_apps {
@@ -248,14 +256,8 @@ fn run_headless(args: &Args) -> Result<(), String> {
     };
 
     let host = HeadlessHost::preview().with_dir(&args.out);
-    let mut session = Session::new(
-        host,
-        settings,
-        catalog,
-        (args.width, args.height),
-        args.scale,
-    )
-    .without_spawning();
+    let mut session =
+        Session::new(host, settings, catalog, (width, height), scale).without_spawning();
     session
         .notify(
             "Cobalt OS",
@@ -280,7 +282,7 @@ fn run_headless(args: &Args) -> Result<(), String> {
         "host": "headless",
         "input": if args.scripted_input { "scripted" } else { "none" },
         "state": session.state().id(),
-        "screen": { "width": args.width, "height": args.height, "scale": args.scale },
+        "screen": { "width": width, "height": height, "scale": scale },
         "clock": { "time": clock, "date": date },
         "settings_path": store.path().display().to_string(),
         "catalog": if args.demo_apps { "preview fixture" } else { "installed applications" },
@@ -309,10 +311,7 @@ fn run_headless(args: &Args) -> Result<(), String> {
         "host: headless preview (surfaces written to {})",
         args.out.display()
     );
-    println!(
-        "screen: {} x {} at scale {}",
-        args.width, args.height, args.scale
-    );
+    println!("screen: {width} x {height} at scale {scale}");
     println!("applications:");
     print!("{}", describe(session.catalog()));
     println!(
@@ -388,19 +387,25 @@ fn run(args: &Args) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let (settings, store) = load_settings(args.settings.as_ref());
-        let catalog = if args.demo_apps {
-            demo_catalog()?.0
+        let (catalog, demo_dir) = if args.demo_apps {
+            let (catalog, dir) = demo_catalog()?;
+            (catalog, Some(dir))
         } else {
-            AppCatalog::scan()
+            (AppCatalog::scan(), None)
         };
-        let runtime = session_host::gtk_host::Runtime {
+        // The catalog was read; the temporary desktop files are no longer
+        // needed. Removing them keeps a preview from leaving files behind.
+        if let Some(dir) = demo_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let runtime = session_host::gtk::Runtime {
             settings,
             settings_path: store.path().to_path_buf(),
             catalog,
-            screen: (args.width, args.height),
+            screen: args.width.zip(args.height),
             scale: args.scale,
         };
-        session_host::gtk_host::run(runtime).map_err(|e| e.to_string())
+        session_host::gtk::run(runtime).map_err(|e| e.to_string())
     }
 
     #[cfg(not(target_os = "linux"))]

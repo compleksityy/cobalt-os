@@ -33,8 +33,10 @@ impl SurfaceImage {
             bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
         Self {
-            width: canvas.width(),
-            height: canvas.height(),
+            // The buffer is device pixels. The logical size is the surface
+            // spec, which the host already has.
+            width: canvas.device_width(),
+            height: canvas.device_height(),
             scale: canvas.scale(),
             bgra,
         }
@@ -58,7 +60,7 @@ impl SurfaceImage {
         for px in self.bgra.as_chunks::<4>().0 {
             rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
-        Canvas::from_rgba8(self.width, self.height, self.scale, &rgba)
+        Canvas::from_device_rgba8(self.width, self.height, self.scale, &rgba)
     }
 
     pub fn save_png(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
@@ -438,6 +440,36 @@ mod tests {
             !cache.ensure(&retyped, &settings, (1280.0, 720.0), 1.0),
             "a font size has no effect on the wallpaper"
         );
+    }
+
+    #[test]
+    fn a_scaled_surface_owns_device_pixels_and_round_trips() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let mut scaled = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        scaled.scale = 2.0;
+        let canvas = render_surface(&scaled, Role::Panel).expect("panel");
+        assert_eq!(canvas.width(), 1280, "logical width stays the layout width");
+        assert_eq!(canvas.device_width(), 2560);
+        assert_eq!(canvas.device_height(), canvas.height() * 2);
+        let image = SurfaceImage::from_canvas(&canvas);
+        assert_eq!(image.width, 2560);
+        assert_eq!(image.stride(), 2560 * 4);
+        let back = image.to_canvas().expect("canvas");
+        assert_eq!(back.device_width(), canvas.device_width());
+        assert_eq!(back.width(), 1280);
+        assert_eq!(back.pixmap().data(), canvas.pixmap().data());
+    }
+
+    #[test]
+    fn the_cache_stores_device_pixels_at_a_high_dpi_scale() {
+        let (settings, theme, _, _, _) = setup();
+        let mut cache = WallpaperCache::default();
+        assert!(cache.ensure(&theme, &settings, (1280.0, 720.0), 2.0));
+        assert_eq!(cache.bytes(), 1280 * 720 * 4 * 4);
+        let canvas = cache.canvas().expect("backdrop");
+        assert_eq!(canvas.width(), 1280);
+        assert_eq!(canvas.device_width(), 2560);
     }
 
     #[test]

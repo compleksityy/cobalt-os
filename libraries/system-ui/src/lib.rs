@@ -150,26 +150,76 @@ pub fn round_rect_path(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
 }
 
 /// Draws one scene into a pixmap.
+///
+/// All public coordinates are logical pixels, whatever the scale. At scale 2 a
+/// 1600 x 900 canvas owns a 3200 x 1800 pixmap: text is rasterised at the device
+/// size and a one-pixel hairline stays one device pixel. Scale 1 is the old
+/// path, byte for byte.
 pub struct Canvas {
     pixmap: Pixmap,
+    logical_width: u32,
+    logical_height: u32,
     scale: f32,
     origin: (f32, f32),
 }
 
 impl Canvas {
     pub fn new(width: u32, height: u32) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
         Self {
-            pixmap: Pixmap::new(width.max(1), height.max(1)).expect("valid pixmap size"),
+            pixmap: Pixmap::new(width, height).expect("valid pixmap size"),
+            logical_width: width,
+            logical_height: height,
             scale: 1.0,
             origin: (0.0, 0.0),
         }
     }
 
     /// Create a canvas with a device pixel ratio. Coordinates stay logical.
+    ///
+    /// The pixmap is allocated at `width * scale` by `height * scale`, so the
+    /// renderer paints real device pixels instead of letting the toolkit scale
+    /// a soft buffer up.
     pub fn with_scale(width: u32, height: u32, scale: f32) -> Self {
-        let mut c = Self::new(width, height);
-        c.scale = scale.clamp(0.5, 4.0);
-        c
+        let scale = scale.clamp(0.5, 4.0);
+        let width = width.max(1);
+        let height = height.max(1);
+        let device_width = (width as f32 * scale).round().max(1.0) as u32;
+        let device_height = (height as f32 * scale).round().max(1.0) as u32;
+        Self {
+            pixmap: Pixmap::new(device_width, device_height).expect("valid pixmap size"),
+            logical_width: width,
+            logical_height: height,
+            scale,
+            origin: (0.0, 0.0),
+        }
+    }
+
+    /// Build a canvas from premultiplied RGBA bytes that are already device
+    /// pixels. Used to turn a rendered surface back into a canvas for a PNG.
+    pub fn from_device_rgba8(
+        device_width: u32,
+        device_height: u32,
+        scale: f32,
+        data: &[u8],
+    ) -> Option<Self> {
+        let scale = scale.clamp(0.5, 4.0);
+        let device_width = device_width.max(1);
+        let device_height = device_height.max(1);
+        let mut canvas = Self {
+            pixmap: Pixmap::new(device_width, device_height)?,
+            logical_width: (device_width as f32 / scale).round().max(1.0) as u32,
+            logical_height: (device_height as f32 / scale).round().max(1.0) as u32,
+            scale,
+            origin: (0.0, 0.0),
+        };
+        let dst = canvas.pixmap.data_mut();
+        if data.len() != dst.len() {
+            return None;
+        }
+        dst.copy_from_slice(data);
+        Some(canvas)
     }
 
     /// Move the drawing origin.
@@ -217,12 +267,18 @@ impl Canvas {
     /// Returns false, and copies nothing, when the source does not cover the
     /// whole canvas. The caller then draws the backdrop itself.
     pub fn copy_region(&mut self, source: &Canvas) -> bool {
-        let sx = -self.origin.0.round() as i64;
-        let sy = -self.origin.1.round() as i64;
-        let w = self.width() as i64;
-        let h = self.height() as i64;
-        let sw = source.width() as i64;
-        let sh = source.height() as i64;
+        // A copy is only meaningful when both canvases describe the same device
+        // pixel ratio. The wallpaper cache and the surface always share it.
+        if (source.scale - self.scale).abs() > 0.001 {
+            return false;
+        }
+        let scale = self.scale as f64;
+        let sx = (-self.origin.0 as f64 * scale).round() as i64;
+        let sy = (-self.origin.1 as f64 * scale).round() as i64;
+        let w = self.device_width() as i64;
+        let h = self.device_height() as i64;
+        let sw = source.device_width() as i64;
+        let sh = source.device_height() as i64;
         if sx < 0 || sy < 0 || sx + w > sw || sy + h > sh {
             return false;
         }
@@ -238,12 +294,29 @@ impl Canvas {
         true
     }
 
+    /// The logical width, which is what the shell lays out in.
     pub fn width(&self) -> u32 {
+        self.logical_width
+    }
+
+    /// The logical height, which is what the shell lays out in.
+    pub fn height(&self) -> u32 {
+        self.logical_height
+    }
+
+    /// The width of the pixel buffer at the device scale.
+    pub fn device_width(&self) -> u32 {
         self.pixmap.width()
     }
 
-    pub fn height(&self) -> u32 {
+    /// The height of the pixel buffer at the device scale.
+    pub fn device_height(&self) -> u32 {
         self.pixmap.height()
+    }
+
+    /// A transform that maps logical coordinates to device pixels.
+    fn device_transform(&self) -> Transform {
+        Transform::from_scale(self.scale, self.scale)
     }
 
     pub fn pixmap(&self) -> &Pixmap {
@@ -292,7 +365,7 @@ impl Canvas {
             &path,
             &paint,
             FillRule::Winding,
-            Transform::identity(),
+            self.device_transform(),
             None,
         );
     }
@@ -309,7 +382,7 @@ impl Canvas {
             ..Stroke::default()
         };
         self.pixmap
-            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            .stroke_path(&path, &paint, &stroke, self.device_transform(), None);
     }
 
     /// Draw a filled circle.
@@ -328,7 +401,7 @@ impl Canvas {
                 &path,
                 &paint,
                 FillRule::Winding,
-                Transform::identity(),
+                self.device_transform(),
                 None,
             );
         }
@@ -340,15 +413,16 @@ impl Canvas {
             return;
         }
         let rect = self.shift(rect);
-        let x0 = rect.x.floor().max(0.0) as usize;
-        let y0 = rect.y.floor().max(0.0) as usize;
-        let x1 = (rect.right().ceil() as usize).min(self.width() as usize);
-        let y1 = (rect.bottom().ceil() as usize).min(self.height() as usize);
+        let scale = self.scale;
+        let x0 = (rect.x * scale).floor().max(0.0) as usize;
+        let y0 = (rect.y * scale).floor().max(0.0) as usize;
+        let x1 = ((rect.right() * scale).ceil() as usize).min(self.device_width() as usize);
+        let y1 = ((rect.bottom() * scale).ceil() as usize).min(self.device_height() as usize);
         if x1 <= x0 || y1 <= y0 {
             return;
         }
         let (rw, rh) = (x1 - x0, y1 - y0);
-        let stride = self.width() as usize * 4;
+        let stride = self.device_width() as usize * 4;
         let data = self.pixmap.data_mut();
         let mut buf = Vec::with_capacity(rw * rh * 4);
         for y in 0..rh {
@@ -378,8 +452,10 @@ impl Canvas {
             return;
         }
         const LAYERS: u32 = 14;
-        let max_grow = 22.0 * self.scale;
-        let offset = 7.0 * self.scale;
+        // The rectangle is in logical pixels; fill_rect applies the device
+        // transform, so the shadow grows to the same logical size at every DPR.
+        let max_grow = 22.0;
+        let offset = 7.0;
         for i in 0..LAYERS {
             let t = i as f32 / LAYERS as f32;
             let grow = max_grow * (1.0 - t) + 1.0;
@@ -486,8 +562,8 @@ impl Canvas {
         let baseline = y_top * self.scale + scaled.ascent();
         let mut pen = x * self.scale;
         let mut prev = None;
-        let width = self.width() as usize;
-        let height = self.height() as usize;
+        let width = self.device_width() as usize;
+        let height = self.device_height() as usize;
         let data = self.pixmap.data_mut();
         let src = [
             f32::from(c.r) / 255.0,
@@ -576,7 +652,7 @@ impl Canvas {
         let src = icon.data();
         let sw = icon.width() as usize;
         let sh = icon.height() as usize;
-        let (cw, ch) = (self.width() as usize, self.height() as usize);
+        let (cw, ch) = (self.device_width() as usize, self.device_height() as usize);
         let data = self.pixmap.data_mut();
         for sy in 0..sh {
             let dy = oy.round() as isize + sy as isize;
@@ -687,6 +763,58 @@ mod tests {
         assert_eq!(opaque_pixel(&c, 0, 0)[0], 0);
         assert_eq!(opaque_pixel(&c, 0, 15)[0], 255);
         assert!(opaque_pixel(&c, 4, 8)[0] > 100);
+    }
+
+    #[test]
+    fn a_scaled_canvas_allocates_device_pixels() {
+        let mut c = Canvas::with_scale(10, 10, 2.0);
+        assert_eq!((c.width(), c.height()), (10, 10));
+        assert_eq!((c.device_width(), c.device_height()), (20, 20));
+        assert_eq!(c.scale(), 2.0);
+        c.fill_rect(Rect::new(1.0, 1.0, 2.0, 2.0), Rgba::rgb(255, 0, 0), 0.0);
+        let data = c.pixmap().data();
+        let pixel = |x: u32, y: u32| {
+            let i = ((y * 20 + x) * 4) as usize;
+            [data[i], data[i + 1], data[i + 2], data[i + 3]]
+        };
+        // Logical (1, 1) is device (2, 2): the rectangle is 4 x 4 device px.
+        assert_eq!(pixel(2, 2)[0], 255);
+        assert_eq!(pixel(5, 5)[0], 255);
+        assert_eq!(pixel(1, 1)[3], 0);
+        assert_eq!(pixel(6, 6)[3], 0);
+    }
+
+    #[test]
+    fn a_scaled_copy_takes_the_matching_device_region() {
+        let mut source = Canvas::with_scale(10, 10, 2.0);
+        source.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::rgb(10, 20, 30), 0.0);
+        source.fill_rect(Rect::new(4.0, 4.0, 2.0, 2.0), Rgba::rgb(200, 100, 50), 0.0);
+        let mut surface = Canvas::with_scale(2, 2, 2.0);
+        surface.set_origin(-4.0, -4.0);
+        assert!(surface.copy_region(&source));
+        let data = surface.pixmap().data();
+        assert_eq!(
+            &data[0..4],
+            &[200, 100, 50, 255],
+            "the copy starts at the surface's own origin"
+        );
+        for i in (0..data.len()).step_by(4) {
+            assert_eq!(
+                &data[i..i + 4],
+                &[200, 100, 50, 255],
+                "the 2x2 logical surface is the whole 4x4 device region"
+            );
+        }
+        assert_eq!(surface.device_width(), 4);
+    }
+
+    #[test]
+    fn a_scaled_canvas_from_device_bytes_keeps_its_logical_size() {
+        let bytes = vec![7u8; 20 * 20 * 4];
+        let canvas = Canvas::from_device_rgba8(20, 20, 2.0, &bytes).expect("canvas");
+        assert_eq!(canvas.width(), 10);
+        assert_eq!(canvas.device_width(), 20);
+        assert_eq!(canvas.pixmap().data(), bytes.as_slice());
     }
 
     #[test]

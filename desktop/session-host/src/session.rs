@@ -1527,11 +1527,12 @@ mod tests {
         assert!(out.has_action(&Action::SettingsApplied));
         h.session.render().expect("render");
         let wallpaper = h.session.host().image(Role::Wallpaper).expect("wallpaper");
-        // The surfaces are laid out for the new logical screen. The buffer is
-        // still one pixel per logical pixel; see docs/known-issues.md.
-        assert_eq!(wallpaper.width, 1280);
-        assert_eq!(wallpaper.height, 720);
+        // The surfaces are laid out for the new logical screen, and the buffer
+        // is allocated at the device scale.
+        assert_eq!(wallpaper.width, 2560);
+        assert_eq!(wallpaper.height, 1440);
         assert_eq!(wallpaper.scale, 2.0);
+        assert_eq!(wallpaper.to_canvas().expect("canvas").width(), 1280);
         assert_eq!(h.session.screen(), (1280.0, 720.0));
         let panel = h
             .session

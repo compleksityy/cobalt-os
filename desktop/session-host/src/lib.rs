@@ -22,7 +22,7 @@ pub mod config_watch;
 #[cfg(unix)]
 pub mod control;
 #[cfg(target_os = "linux")]
-pub mod gtk_host;
+pub mod gtk;
 pub mod host;
 pub mod input;
 pub mod launcher;

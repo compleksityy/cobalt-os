@@ -5,7 +5,7 @@
 //! - [`HeadlessHost`] keeps the surfaces in memory and can write them to PNG.
 //!   Tests use it, and so does the preview command on a machine with no
 //!   compositor.
-//! - `GtkLayerShellHost`, in `gtk_host`, creates one libgtk4-layer-shell window
+//! - [`crate::gtk::GtkHost`], in `gtk`, creates one libgtk4-layer-shell window
 //!   per surface. It only builds on Linux.
 //!
 //! The session never learns which one it has.
