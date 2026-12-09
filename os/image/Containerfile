@@ -13,10 +13,10 @@
 #     -v /var/lib/containers/storage:/var/lib/containers/storage \
 #     cobalt-os:dev bootc install to-disk --target-imgref cobalt-os:dev /dev/nvme0n1
 #
-# NOTE: this file has never been built. There was no podman on the development
-# machine. Package names are Fedora 45 names and were checked against the Fedora
-# package index where the documentation claims a version. The list is still
-# unverified as a whole. See docs/known-issues.md.
+# NOTE: this file has never been built. There was no podman, docker or buildah on
+# the development machine. Package names and the base tag were checked against
+# the Fedora 45 package index on 2026-12-09. The list is still unverified as a
+# whole. See docs/known-issues.md.
 #
 # The image installs KWin, SDDM and a Wayland session file for Cobalt OS. That
 # session file has never run: there was no Fedora machine to try it on. The
@@ -83,11 +83,14 @@ RUN dnf install -y \
     && dnf clean all
 
 # Compositor and login manager. KWin implements wlr-layer-shell (ADR-0008) and
-# SDDM starts a Wayland greeter. Fedora 45: kwin 6.8.3, sddm 0.21.0.
+# SDDM starts a Wayland greeter. sddm-wayland-generic is the Weston greeter
+# configuration; weston is installed explicitly so the greeter has a compositor.
+# Fedora 45: kwin 6.8.4, sddm 0.21.0, sddm-wayland-generic 0.21.0.
 RUN dnf install -y \
         kwin \
         sddm \
         sddm-wayland-generic \
+        weston \
         xorg-x11-server-Xwayland \
     && dnf clean all
 
@@ -114,5 +117,15 @@ COPY os/configs/sysusers/cobalt.conf /usr/lib/sysusers.d/cobalt.conf
 
 # No accounts, no passwords and no keys are baked into this image. The user is
 # created by the setup flow on first boot.
+
+# Fail the build here, not at first boot, if a required file is missing. These
+# checks have not run: no container runtime is available on the development
+# machine. They are cheap and do not change the image.
+RUN test -x /usr/bin/kwin_wayland \
+    && test -x /usr/bin/cobalt-session \
+    && test -x /usr/bin/appearance \
+    && test -f /usr/share/wayland-sessions/cobalt.desktop \
+    && test -f /etc/sddm.conf.d/10-cobalt.conf \
+    && systemctl is-enabled sddm
 
 RUN bootc container lint
