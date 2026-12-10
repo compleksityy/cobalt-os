@@ -54,14 +54,41 @@ pub type CommandQueue = Arc<Mutex<VecDeque<Command>>>;
 
 /// The socket the session listens on.
 ///
-/// `$XDG_RUNTIME_DIR` is a per-user directory that the system creates and
-/// removes, which is exactly the right place for a control socket. Without it
-/// the temp directory is used, and the file mode still keeps other users out.
-pub fn socket_path() -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    dir.join("cobalt-session.sock")
+/// `$XDG_RUNTIME_DIR` is a per-user directory that the system creates with mode
+/// 0700 and removes at logout. That is the only safe place for a control
+/// socket. A shared directory such as `/tmp` lets another user create the
+/// well-known name first and deny the real session its channel, so a missing
+/// runtime directory is an error instead of a fallback.
+pub fn socket_path() -> Result<PathBuf, String> {
+    socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// The same rule, from an explicit value, so it can be tested.
+fn socket_path_in(runtime: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    let dir = runtime.filter(|value| !value.is_empty()).ok_or_else(|| {
+        "XDG_RUNTIME_DIR is not set, so there is no private place for the control socket"
+            .to_string()
+    })?;
+    let dir = PathBuf::from(dir);
+    if !dir.is_absolute() {
+        return Err(format!(
+            "XDG_RUNTIME_DIR must be an absolute path, not {}",
+            dir.display()
+        ));
+    }
+    // The runtime directory is created 0700 by the system. Refuse a shared or
+    // group-accessible directory such as /tmp before binding a well-known name
+    // there. A missing directory is left for bind() to report.
+    if let Ok(metadata) = std::fs::metadata(&dir) {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 {
+            return Err(format!(
+                "XDG_RUNTIME_DIR {} is accessible by other users; expected mode 0700",
+                dir.display()
+            ));
+        }
+    }
+    Ok(dir.join("cobalt-session.sock"))
 }
 
 /// The listening end of the control channel.
@@ -78,7 +105,7 @@ pub struct ControlServer {
 impl ControlServer {
     /// Listen in this user's runtime directory.
     pub fn start() -> Result<Self, String> {
-        Self::start_at(socket_path())
+        Self::start_at(socket_path()?)
     }
 
     /// Listen on one path. Tests use a temporary directory.
@@ -188,7 +215,7 @@ pub fn send_to(path: &Path, command: Command) -> Result<String, String> {
 /// Send one command to the session in this user's runtime directory.
 #[cfg(unix)]
 pub fn send(command: Command) -> Result<String, String> {
-    send_to(&socket_path(), command)
+    send_to(&socket_path()?, command)
 }
 
 #[cfg(test)]
@@ -208,11 +235,36 @@ mod tests {
 
     #[test]
     fn the_socket_lives_in_the_runtime_directory() {
-        let path = socket_path();
-        assert_eq!(path.file_name().unwrap(), "cobalt-session.sock");
-        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-            assert_eq!(path.parent().unwrap(), Path::new(&dir));
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = socket_path_in(Some(dir.path().as_os_str().to_owned())).expect("path");
+        assert_eq!(path, dir.path().join("cobalt-session.sock"));
+        if let Ok(path) = socket_path() {
+            assert_eq!(path.file_name().unwrap(), "cobalt-session.sock");
+            if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+                assert_eq!(path.parent().unwrap(), Path::new(&dir));
+            }
         }
+    }
+
+    #[test]
+    fn a_missing_runtime_directory_is_refused_not_shared_with_other_users() {
+        let error = socket_path_in(None).unwrap_err();
+        assert!(error.contains("XDG_RUNTIME_DIR"));
+        // An empty value is as useless as an unset one.
+        assert!(socket_path_in(Some("".into())).is_err());
+        // A relative path would silently place the socket in the caller's cwd.
+        assert!(socket_path_in(Some("relative/runtime".into())).is_err());
+    }
+
+    #[test]
+    fn a_world_writable_runtime_directory_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = socket_path_in(Some(dir.path().as_os_str().to_owned())).unwrap_err();
+        assert!(error.contains("accessible by other users"), "{error}");
     }
 
     #[test]
