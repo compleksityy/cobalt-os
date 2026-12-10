@@ -47,7 +47,9 @@ grep -q '^RUN bootc container lint$' os/image/Containerfile \
     || fail "the Containerfile does not run bootc container lint"
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
-    desktop-file-validate os/configs/wayland-sessions/cobalt.desktop
+    # The session file is read by SDDM, not as an application entry.
+    # `DesktopNames` is a Wayland-session extension that desktop-file-validate
+    # treats as an error, so its required keys are checked explicitly above.
     desktop-file-validate os/configs/applications/org.cmplx.Appearance.desktop
 else
     echo "note: desktop-file-validate is not installed; skipped entry validation"
