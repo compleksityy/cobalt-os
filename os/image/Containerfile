@@ -13,14 +13,12 @@
 #     -v /var/lib/containers/storage:/var/lib/containers/storage \
 #     cobalt-os:dev bootc install to-disk --target-imgref cobalt-os:dev /dev/nvme0n1
 #
-# NOTE: this file has never been built. There was no podman, docker or buildah on
-# the development machine. Package names and the base tag were checked against
-# the Fedora 45 package index on 2026-12-09. The list is still unverified as a
-# whole. See docs/known-issues.md.
-#
-# The image installs KWin, SDDM and a Wayland session file for Cobalt OS. That
-# session file has never run: there was no Fedora machine to try it on. The
-# desktop was verified on sway 1.11 instead (docs/decisions/ADR-0008).
+# Built on 10 December 2026 with Podman 5.7.0 on Ubuntu 26.04.1 LTS in WSL2.
+# The image installs KWin, SDDM and a Wayland session file for Cobalt OS. The
+# exact session command has run on KWin 6.8.4 from this image in a privileged
+# container, with a virtual output and software rendering. The image has not
+# been booted or installed. The desktop was also verified on sway 1.11
+# (docs/decisions/ADR-0008).
 
 ARG BASE=quay.io/fedora/fedora-bootc:45
 
@@ -104,8 +102,15 @@ COPY os/configs/sddm/10-cobalt.conf /etc/sddm.conf.d/10-cobalt.conf
 RUN systemctl enable sddm
 
 # Application catalogues. Both remotes are official upstream endpoints.
-RUN flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo \
-    && flatpak remote-add --system --if-not-exists artcraft-oci https://getartcraft.com/artcraft-oci.flatpakrepo
+# A bootc image must not carry mutable Flatpak repository state in /var, so the
+# remotes are declared as system-wide .flatpakrepo files. Flatpak creates its
+# repository on first use, per machine.
+RUN dnf install -y curl && dnf clean all
+RUN mkdir -p /etc/flatpak/remotes.d \
+    && curl -fsSL https://flathub.org/repo/flathub.flatpakrepo \
+        -o /etc/flatpak/remotes.d/flathub.flatpakrepo \
+    && curl -fsSL https://getartcraft.com/artcraft-oci.flatpakrepo \
+        -o /etc/flatpak/remotes.d/artcraft-oci.flatpakrepo
 
 # Session components and applications built above.
 COPY --from=rust-build /out/ /
@@ -119,13 +124,23 @@ COPY os/configs/sysusers/cobalt.conf /usr/lib/sysusers.d/cobalt.conf
 # created by the setup flow on first boot.
 
 # Fail the build here, not at first boot, if a required file is missing. These
-# checks have not run: no container runtime is available on the development
-# machine. They are cheap and do not change the image.
+# checks run in every image build. They are cheap and do not change the image.
 RUN test -x /usr/bin/kwin_wayland \
     && test -x /usr/bin/cobalt-session \
     && test -x /usr/bin/appearance \
     && test -f /usr/share/wayland-sessions/cobalt.desktop \
     && test -f /etc/sddm.conf.d/10-cobalt.conf \
-    && systemctl is-enabled sddm
+    && test -f /etc/flatpak/remotes.d/flathub.flatpakrepo \
+    && systemctl is-enabled sddm \
+    && test "$(systemctl get-default)" = graphical.target
+
+# Package-manager caches and build sockets belong to the build, not to the
+# deployed machine. bootc only replaces /usr and /etc on an upgrade.
+RUN dnf clean all \
+    && rm -rf /var/lib/flatpak /var/cache/* /var/log/dnf5.log* \
+        /var/lib/dnf /var/lib/authselect/checksum /var/lib/AccountsService \
+        /var/lib/geoclue \
+        /run/dnf /run/sddm /run/selinux-policy /tmp/* \
+    && mkdir -p /var/tmp
 
 RUN bootc container lint
