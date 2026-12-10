@@ -1544,6 +1544,97 @@ mod tests {
     }
 
     #[test]
+    fn fractional_scale_allocates_device_pixels_and_keeps_hit_testing() {
+        let mut h = Harness::new();
+        h.session.render().expect("render");
+        // 1.5 is a real fractional scale: 1600 x 900 logical becomes a
+        // 2400 x 1350 buffer, not a 3200 x 1800 one.
+        h.session.resize((1600.0, 900.0), 1.5).expect("resize");
+        h.session.render().expect("render");
+        let wallpaper = h.session.host().image(Role::Wallpaper).expect("wallpaper");
+        assert_eq!((wallpaper.width, wallpaper.height), (2400, 1350));
+        assert_eq!(wallpaper.scale, 1.5);
+        let canvas = wallpaper.to_canvas().expect("canvas");
+        assert_eq!((canvas.width(), canvas.height()), (1600, 900));
+
+        // The panel keeps its logical size, and its buffer follows the scale.
+        let panel_spec = h
+            .session
+            .specs()
+            .iter()
+            .find(|s| s.role == Role::Panel)
+            .cloned()
+            .expect("panel");
+        let panel = h.session.host().image(Role::Panel).expect("panel");
+        assert_eq!(
+            panel.width,
+            (panel_spec.width as f32 * 1.5).round() as u32,
+            "the panel buffer is not at 1.5x"
+        );
+
+        // Input stays in logical coordinates. A click on the Activities button
+        // still opens the launcher at 1.5x.
+        let at = h.point(Target::PanelLauncherButton);
+        let out = h
+            .session
+            .handle_pointer(
+                PointerEvent::Press {
+                    button: PointerButton::Left,
+                    at,
+                },
+                1_000,
+            )
+            .expect("press");
+        assert!(out.has_action(&Action::OpenLauncher));
+
+        // Every listed scale allocates at least the requested device size, never
+        // a whole-factor one instead, and a logical click still lands on the
+        // Activities button after the resize.
+        for (scale, expected) in [
+            (1.0, 1600u32),
+            (1.25, 2000),
+            (1.5, 2400),
+            (1.75, 2800),
+            (2.0, 3200),
+        ] {
+            h.session.resize((1600.0, 900.0), scale).expect("resize");
+            h.session.render().expect("render");
+            let image = h.session.host().image(Role::Wallpaper).expect("wallpaper");
+            assert_eq!(image.width, expected, "scale {scale} buffer width");
+
+            if h.session.launcher().is_open() {
+                h.session
+                    .handle_key(KeyEvent::named(NamedKey::Escape), 0)
+                    .expect("close launcher");
+            }
+            let at = h.point(Target::PanelLauncherButton);
+            let out = h
+                .session
+                .handle_pointer(
+                    PointerEvent::Press {
+                        button: PointerButton::Left,
+                        at,
+                    },
+                    2_000,
+                )
+                .expect("press at scale");
+            assert!(
+                out.has_action(&Action::OpenLauncher),
+                "click at scale {scale} missed the Activities button"
+            );
+            h.session
+                .handle_pointer(
+                    PointerEvent::Release {
+                        button: PointerButton::Left,
+                        at,
+                    },
+                    2_005,
+                )
+                .expect("release at scale");
+        }
+    }
+
+    #[test]
     fn rapid_repeated_input_keeps_the_state_valid() {
         let mut h = Harness::new();
         for i in 0..200u64 {

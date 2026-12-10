@@ -462,6 +462,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fractional_surface_round_trips_without_whole_factor_rounding() {
+        let (settings, theme, model, layout, launcher) = setup();
+        let hover = Hover::default();
+        let mut scaled = scene(&theme, &settings, &model, &layout, &launcher, &hover);
+        scaled.scale = 1.5;
+        let canvas = render_surface(&scaled, Role::Panel).expect("panel");
+        assert_eq!(canvas.width(), 1280);
+        assert_eq!(canvas.device_width(), 1920);
+        let image = SurfaceImage::from_canvas(&canvas);
+        assert_eq!(image.width, 1920);
+        assert_eq!(image.scale, 1.5);
+        let back = image.to_canvas().expect("canvas");
+        assert_eq!(back.width(), 1280);
+        assert_eq!(back.pixmap().data(), canvas.pixmap().data());
+    }
+
+    #[test]
     fn the_cache_stores_device_pixels_at_a_high_dpi_scale() {
         let (settings, theme, _, _, _) = setup();
         let mut cache = WallpaperCache::default();

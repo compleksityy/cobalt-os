@@ -107,9 +107,11 @@ fn now_ms() -> u64 {
 /// The output the shell should fill: logical size and device scale.
 ///
 /// GDK reports the monitor geometry in application (logical) pixels and the
-/// scale factor separately. The layer surfaces use logical sizes, and the
-/// renderer multiplies them by the scale to get its buffers. Only the first
-/// monitor is used; multi-monitor placement is a later stage.
+/// scale separately. The scale is fractional on Wayland when the compositor
+/// implements `wp_fractional_scale_v1`: 1.25, 1.5 and 1.75 are real values, not
+/// rounded to 2. The layer surfaces use logical sizes, and the renderer
+/// multiplies them by the scale to get its buffers. Only the first monitor is
+/// used; multi-monitor placement is a later stage.
 fn output_geometry() -> Option<(f32, f32, f32)> {
     let display = gtk::gdk::Display::default()?;
     let monitors = display.monitors();
@@ -118,11 +120,17 @@ fn output_geometry() -> Option<(f32, f32, f32)> {
     if geometry.width() <= 0 || geometry.height() <= 0 {
         return None;
     }
-    Some((
-        geometry.width() as f32,
-        geometry.height() as f32,
-        (monitor.scale_factor().max(1)) as f32,
-    ))
+    // Read the property instead of calling `Monitor::scale()`: the gdk4
+    // bindings only compile that method with an optional GTK 4.22 feature,
+    // while the property exists since GTK 4.12 and the session supports 4.14.
+    let fractional = monitor.property::<f64>("scale");
+    let scale = if fractional > 0.0 {
+        fractional as f32
+    } else {
+        // GTK older than 4.22 has no fractional monitor scale.
+        monitor.scale_factor().max(1) as f32
+    };
+    Some((geometry.width() as f32, geometry.height() as f32, scale))
 }
 
 impl GtkHost {

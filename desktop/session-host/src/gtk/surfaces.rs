@@ -64,7 +64,8 @@ pub(super) fn create(host: &mut GtkHost, spec: &SurfaceSpec) -> Result<(), HostE
 
     // A layer surface that is anchored on one edge only takes its size from
     // the window's default size, so it has to be set explicitly. The size is
-    // logical; the buffer is allocated at the display scale.
+    // logical; the buffer is allocated at the display scale, including a
+    // fractional one.
     window.set_default_size(spec.width as i32, spec.height as i32);
     let area = gtk::DrawingArea::new();
     area.set_content_width(spec.width as i32);
@@ -72,8 +73,8 @@ pub(super) fn create(host: &mut GtkHost, spec: &SurfaceSpec) -> Result<(), HostE
     area.set_size_request(spec.width as i32, spec.height as i32);
     let image: Rc<RefCell<Option<Rendered>>> = Rc::new(RefCell::new(None));
     let for_draw = image.clone();
-    area.set_draw_func(move |_, cr, _, _| {
-        render::paint(cr, for_draw.borrow().as_ref());
+    area.set_draw_func(move |area, cr, _, _| {
+        render::paint(cr, for_draw.borrow().as_ref(), area.width(), area.height());
     });
     window.set_child(Some(&area));
 
@@ -102,7 +103,16 @@ pub(super) fn update(
             reason: "the surface was not created".into(),
         });
     };
+    let first = surface.image.borrow().is_none();
     *surface.image.borrow_mut() = Rendered::new(image);
+    if first {
+        // One line per surface, so a live run shows the real device buffer
+        // next to the logical size in the creation line.
+        eprintln!(
+            "cobalt-session: {} buffer {}x{} at scale {}",
+            spec.role, image.width, image.height, image.scale
+        );
+    }
     surface.area.queue_draw();
     Ok(())
 }

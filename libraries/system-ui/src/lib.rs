@@ -785,6 +785,20 @@ mod tests {
     }
 
     #[test]
+    fn fractional_scales_allocate_full_device_pixels() {
+        for (scale, device) in [(1.25, 1250u32), (1.5, 1500), (1.75, 1750)] {
+            let c = Canvas::with_scale(1000, 1000, scale);
+            assert_eq!((c.width(), c.height()), (1000, 1000));
+            assert_eq!(
+                (c.device_width(), c.device_height()),
+                (device, device),
+                "scale {scale} allocated the wrong buffer"
+            );
+            assert_eq!(c.scale(), scale);
+        }
+    }
+
+    #[test]
     fn a_scaled_copy_takes_the_matching_device_region() {
         let mut source = Canvas::with_scale(10, 10, 2.0);
         source.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::rgb(10, 20, 30), 0.0);
