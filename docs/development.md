@@ -7,24 +7,31 @@
 - `cargo`, `rustfmt` and `clippy`.
 - For the live desktop only: GTK 4, libadwaita and libgtk4-layer-shell development
   files, on Linux.
-- For the image only: `podman` on a Fedora host.
+- For the image only: `podman` on Linux. The build stage is Fedora 45, so the
+  host does not have to be Fedora.
 
 ## Verified Linux environment
 
 The live desktop was built and run on **Ubuntu 26.04.1 LTS inside WSL2** (16
-cores, 15 GiB). It is not Fedora, and the Fedora package list below stays
-unverified. What was installed with `apt`:
+cores, 15 GiB) on sway and on KWin. What was installed with `apt`:
 
 ```sh
 sudo apt install -y \
     build-essential pkg-config \
     libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev \
     libwayland-dev wayland-protocols \
-    sway grim wtype wlrctl foot jq dbus-x11
+    sway grim wtype wlrctl foot jq dbus-x11 \
+    kwin-wayland kscreen kwin-common python3-dbus
 ```
 
 Versions measured: GTK 4.22.4, libadwaita 1.9.1, libgtk4-layer-shell 1.3.0,
-sway 1.11. The Rust toolchain was `1.100.1` from `rustup`.
+sway 1.11, KWin 6.6.7 with kscreen. The Rust toolchain was `1.100.1` from
+`rustup`. KWin runs with its virtual backend and software QPainter rendering
+because WSL2 exposes no accessible DRM device to the user.
+
+The Fedora 45 image was built with **Podman 5.7.0 rootless** in the same WSL2
+guest. Its build stage compiled the whole GTK workspace with Fedora 45's Rust
+1.100.0; the final image's KWin 6.8.4 started the Cobalt session.
 
 ### A headless sway session
 
@@ -61,6 +68,38 @@ Notes from the run:
 - `GSK_RENDERER=cairo` keeps GTK on the same software path as the shell
   renderer; without it GTK tries GL and fails in the headless backend.
 
+### A virtual KWin session
+
+KWin is the compositor the image ships. This runs a private 1600 x 900 virtual
+output without touching the WSLg session:
+
+```sh
+scripts/live-kwin-test.sh
+```
+
+The script starts its own D-Bus session, KWin, kscreen and `cobalt-session`, then
+changes the output through 1.5, 1.25, 1.75, 1.0 and 2.0. It checks the logical
+geometry and buffer sizes against the session log and, on a machine where KWin
+has EGL, captures screenshots with `scripts/kwin-screenshot.py`. This machine
+cannot capture: KWin's ScreenShot2 plugin requires EGL and the QPainter fallback
+returns `Error.Cancelled`. The script reports that as SKIP, not PASS.
+
+To check the command from the session desktop entry and its shutdown contract:
+
+```sh
+scripts/kwin-session-file-test.sh
+```
+
+It runs `kwin_wayland --xwayland --exit-with-session=cobalt-session`, waits for
+the control socket, sends `--quit`, and fails if KWin stays alive. The same
+script ran inside the built Fedora image with KWin 6.8.4 (privileged container,
+because the Fedora binary carries `cap_sys_nice`).
+
+KWin does not offer `zwlr_virtual_pointer_manager_v1`, so the sway pointer probe
+cannot drive it. KWin's own D-Bus `/VirtualKeyboard` object only shows an
+on-screen keyboard; it cannot inject keys. Physical input is therefore still
+untested on KWin (known issue 7).
+
 ### Pointer and keyboard validation
 
 Build the probe and run it while the session is live:
@@ -91,14 +130,18 @@ wlroots compositor (sway, Hyprland, labwc, river, Wayfire); KWin does not offer
 `scripts/live-input-test.sh`, `scripts/live-reliability-test.sh`,
 `scripts/live-hidpi-test.sh` and `scripts/live-recovery-test.sh` run the full
 checks on a headless sway session and write screenshots under `out/`.
+`scripts/live-kwin-test.sh` and `scripts/kwin-session-file-test.sh` do the KWin
+checks. `scripts/check-image-config.sh` validates the desktop entries, SDDM
+configuration and Containerfile paths without a container.
 
 Set `COBALT_LOG_INPUT=1` to log every pointer and key event and the actions it
 produced. Set `COBALT_LOG_PERF=1` to log the perf counters every 300 frames.
 
 ## Fedora development environment
 
-The Fedora steps below are the target, not a verified recipe: no Fedora machine
-was available for this stage.
+The commands below are the target recipe. The image build itself ran in a Fedora
+45 container and compiled every crate, but the interactive desktop was not run
+on a Fedora host.
 
 ```sh
 # Fedora 45, as a normal user
@@ -139,10 +182,10 @@ Package names were checked against the Fedora 45 repositories:
 These three are declared under `[target.'cfg(target_os = "linux")'.dependencies]`,
 so every other platform still builds and tests the portable code.
 
-> **Status:** the package names were checked against the Fedora 45 index, but this
-> list was not run on Fedora. The GTK code was compiled and run on Ubuntu 26.04
-> instead; see "Verified Linux environment" above. `docs/known-issues.md` item 1
-> lists what that does and does not prove.
+> **Status:** Fedora 45's `cargo`, GTK 4 and libadwaita packages compiled the
+> workspace in the image build stage. The interactive GTK session was run on
+> Ubuntu 26.04 and inside the built Fedora image, not on a Fedora host. See
+> `docs/known-issues.md` item 1 for what that does and does not prove.
 
 ## Build and test
 
@@ -250,24 +293,45 @@ desktop. A file that is not valid TOML is ignored and defaults are used. The
 schema version is 2; version 1 files still load, because every section has a
 default.
 
-## High-DPI
+## High-DPI and fractional scaling
 
 The renderer draws in logical pixels but owns a pixmap at the device scale:
-`Canvas::with_scale(1600, 900, 2.0)` allocates 3200 x 1800 pixels, rasterises text
-at 2x and maps one border pixel to one device pixel. The GTK host paints the
-buffer with the inverse scale so one image pixel reaches one device pixel.
+`Canvas::with_scale(1280, 720, 1.25)` allocates 1600 x 900 pixels, rasterises
+text at 1.25x and maps one border pixel to one device pixel. `SurfaceImage` keeps
+the device dimensions. The GTK draw function maps the buffer to the widget's
+allocated logical rectangle (`logical / buffer`); GTK and the compositor then
+apply the output scale. This absorbs the one-pixel rounding that fractional
+protocols allow.
 
-The live session reads the output from GDK. Without `--width`, `--height` or
-`--scale`, it follows the compositor: the first monitor's logical geometry and
-scale, checked once a second. An explicit flag wins. A scale change rebuilds the
-wallpaper cache and redraws at the new device size without restarting. On a 2x
-1600 x 900 output the session reported 800 x 450 logical pixels, created
-800 x 450 surfaces with 1600 x 900 buffers, and `grim` captured 1600 x 900
-physical pixels.
+The live session reads GDK's monitor `scale` property, which is fractional on
+KWin, and falls back to `scale_factor()` on older GTK. Without `--width`,
+`--height` or `--scale` it follows the first monitor, checked once a second. An
+explicit flag wins. A scale change rebuilds the wallpaper cache and redraws at
+the new device size without restarting.
 
-Fractional scaling is not complete: GDK exposes an integer monitor scale, so a
-125% or 150% output snaps to a whole factor. Per-monitor layout is also not
-implemented; only the first monitor is used.
+Measured on KWin 6.6.7 with a 1600 x 900 virtual output:
+
+| Requested | Logical output | Wallpaper buffer | Panel buffer |
+|---:|---:|---:|---:|
+| 1.0 | 1600x900 | 1600x900 | 1600x34 |
+| 1.25 | 1280x720 | 1600x900 | 1600x43 |
+| 1.5 | 1067x600 | 1601x900 | 1601x51 |
+| 1.75 | 914x514 | 1600x900 | 1600x60 |
+| 2.0 | 800x450 | 1600x900 | 1600x68 |
+
+KWin reports 175% as an effective 1.7509727 on a 914x514 logical output; rounding
+one 1600-wide buffer over 914 logical pixels cannot produce exact 1.75. The
+desktop maps the whole buffer to the allocated rectangle, so the pixel grid is
+still correct.
+
+Per-monitor layout is not implemented: only the first monitor is used. Live
+pointer accuracy at fractional scales was not tested because KWin has no virtual
+pointer protocol in this environment and WSL2 has no hardware. Hit-testing uses
+logical coordinates and has tests at each scale; see known issue 7.
+
+KWin cannot provide screenshots here because its screenshot plugin needs EGL and
+this machine falls back to QPainter. The table comes from the session's own
+`output ... at scale` and `buffer ... at scale` log lines, not from images.
 
 ## Measured performance
 
@@ -343,12 +407,19 @@ in both `Palette::dark()` and `Palette::light()`, and use it through
 ```sh
 podman build -f os/image/Containerfile -t cobalt-os:dev .
 podman run --rm cobalt-os:dev bootc container lint
+./scripts/check-image-config.sh
 ```
 
-This has not been run: the development machine has no `podman`, `docker` or
-`buildah`, and installing one is a system-level change. The Fedora 45 package
-names and the base tag were checked against the Fedora package index. See
-`docs/known-issues.md` items 2 to 4.
+Verified on 10 December 2026 with Podman 5.7.0 on Ubuntu 26.04.1 LTS in WSL2.
+The build stage pulled Fedora 45, installed the GTK development packages,
+compiled `session-host`, `appearance`, `shell` and `welcome`, and installed the
+binaries into the final image. The final image contains KWin 6.8.4, SDDM
+0.21.0, GTK 4.24.2, libadwaita 1.10.0 and gtk4-layer-shell 1.3.0, and passes
+`bootc container lint`.
+
+The image has not been booted. There is no user account (by design), no
+first-boot setup and no installer. See `docs/installation.md` for the safe
+testing procedure and `docs/known-issues.md` items 1 to 5.
 
 ## Commit style
 

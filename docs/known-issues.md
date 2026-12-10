@@ -4,92 +4,97 @@ Every item is a real gap in this build. Nothing here is covered up.
 
 ## The biggest ones
 
-1. **The live desktop has run on sway, not on Fedora and not on KWin.** Both GTK
-   backends compile and run on Linux. The verified environment is Ubuntu 26.04.1
-   LTS inside WSL2 with sway 1.11 in its headless, software-rendered mode
-   (1600 x 900), GTK 4.22.4, libadwaita 1.9.1 and libgtk4-layer-shell 1.3.0.
-   Real `grim` screenshots are in `out/live/`. Pointer and keyboard events were
-   delivered by a compositor virtual pointer and a virtual keyboard; WSL2 has no
-   physical input devices. What that does **not** prove: KWin's layer-shell
-   behaviour, Fedora's package versions, a GPU-backed compositor, a physical
-   mouse, or input latency. See
-   `docs/decisions/ADR-0008-compositor-evaluation.md`.
-2. **No Fedora environment was available.** Ubuntu was the only Linux machine.
-   The Fedora package names in `docs/development.md` and the image were checked
-   against the Fedora 45 package index on 9 December 2026, but `dnf`, `bootc` and
-   `podman` were never run.
+1. **The desktop has not run on a booted Fedora system.** It has run on Ubuntu
+   26.04.1 LTS inside WSL2 on sway 1.11 and on KWin 6.6.7, both with a virtual
+   output and software rendering. The built Fedora 45 image's own KWin 6.8.4 and
+   `cobalt-session` started, created their layer surfaces and exited cleanly in a
+   privileged container, but the image has never been booted. WSL2 has no GPU and
+   no physical input devices. What that does **not** prove: a GPU-backed
+   compositor, SDDM login, a physical mouse or keyboard, suspend, or bootc
+   upgrades. See `docs/decisions/ADR-0008-compositor-evaluation.md`.
+2. **There is no Fedora installation to run.** The Fedora 45 bootc image now
+   builds with Podman, but there is no spare machine or disk to install it on and
+   no VM was created. A boot test remains the next environment-level blocker.
+3. **The image has no user account.** By design, no account, password or key is
+   baked in. The first-boot setup flow that creates a user does not exist yet, so
+   SDDM would show a login screen with nobody to log in as. Do not treat the
+   image as ready for daily use.
+4. **SDDM has not started the session.** The exact command from
+   `cobalt.desktop` was run directly on KWin 6.6.7 and on KWin 6.8.4 from the
+   built image; both created the desktop and stopped cleanly. The Wayland greeter,
+   the session picker, the login hand-off and logout back to SDDM have not run.
 
 ## Packaging and image
 
-3. **The image has never been built.** `os/image/Containerfile` is written. The
-   machine has no `podman`, `docker` or `buildah`, on Windows or inside WSL;
-   installing one is a system-level change and was not done without approval. The
-   package list and the base tag `quay.io/fedora/fedora-bootc:45` were checked
-   against Fedora 45. `sddm-wayland-generic` exists and is a Weston greeter
-   configuration package; the image now installs `weston` explicitly. The
-   Containerfile ends with a file-presence check and `bootc container lint`, but
-   neither has run.
-4. **The session file has never run.** `os/configs/wayland-sessions/cobalt.desktop`
-   starts `kwin_wayland --xwayland --exit-with-session=/usr/bin/cobalt-session`.
-   The option exists in KWin 6.8.4, the Fedora 45 `kwin` package ships
-   `/usr/bin/kwin_wayland`, and SDDM reads the session list from
-   `/usr/share/wayland-sessions`. None of that was tried with SDDM or KWin,
-   because neither is installed on the development machine. The desktop was
-   verified on sway instead.
+5. **The image is built but not booted or published.** `podman build` succeeds,
+   `bootc container lint` passes all checks, and the image contains KWin 6.8.4,
+   SDDM 0.21.0, GTK 4.24.2, libadwaita 1.10.0 and gtk4-layer-shell 1.3.0. There is
+   no ISO, registry push or signed image. There is no installer UI.
+6. **The first development image needs a spare disk.** Installing it with
+   `bootc install to-disk` erases the target. The safe procedure is a spare
+   physical disk or a virtual machine, never the working system disk. See
+   `docs/installation.md`.
 
 ## Input and display
 
-5. **Pointer input was verified with a virtual pointer, not a physical mouse.**
-   The headless sway seat has no hardware. `cobalt-input-probe` creates a
-   `zwlr_virtual_pointer_v1` device and keeps it alive, so sway adds a pointer to
-   the seat and GTK receives real `wl_pointer` events. Panel hover, launcher
-   clicks, dock hover and click, right-click close, keyboard focus, coordinates
-   and hit testing were verified this way and captured in `out/live/`. A physical
-   mouse, pointer acceleration, a touchpad and input latency remain untested.
-6. **The test keyboard needs a start delay.** `wtype` creates a new virtual
+7. **Pointer input was verified with a virtual pointer on sway, not on KWin and
+   not with a physical mouse.** KWin does not offer
+   `zwlr_virtual_pointer_manager_v1`; WSL2 has no hardware. On KWin the session
+   receives real pointer events from the compositor in normal use, and the
+   logical-coordinate hit-testing is unit-tested at every scale, but no live KWin
+   pointer drove it. A physical mouse, pointer acceleration, a touchpad and input
+   latency remain untested.
+8. **The test keyboard needs a start delay.** `wtype` creates a new virtual
    keyboard for every call, and the first key of a call can be dropped before
    sway routes it. Typing with `wtype -s 300` worked; without the delay the first
-   key was lost. This is a property of the test tool, not of the shell, but it
-   makes short scripted sequences unreliable.
-7. **High-DPI is implemented for whole scale factors, not fractional ones.**
-   The renderer now owns device-pixel buffers (`Canvas::with_scale`), the GTK
-   host detects the output scale, and a live change from 2x to 1x recreated the
-   surfaces correctly. A 2x 1600 x 900 output was verified: 800 x 450 logical
-   pixels, 1600 x 900 physical capture, no soft upscale. Fractional scaling still
-   snaps to a whole scale because GDK reports an integer monitor scale. Per-monitor
-   layout and a fractional scale query remain to be implemented.
+   key was lost. This is a property of the test tool, not of the shell.
+9. **Fractional scaling allocates correct device buffers for the first monitor
+   only.** The GTK host reads
+   GDK's fractional monitor `scale`; the renderer allocates device-pixel buffers;
+   the draw function maps each buffer to the widget's allocated logical size.
+   Live KWin runs at 1.25, 1.5, 1.75 and 2.0 produced exact buffer sizes
+   (1600x900, 1601x900, 1600x900 and 1600x900) for logical outputs of 1280x720,
+   1067x600, 914x514 and 800x450. KWin's 175% output reports logical 914x514 and
+   an effective scale of 1.7509727; the one-pixel rounding is expected. Only the
+   first monitor is used, and per-monitor layout is not implemented. No KWin
+   screenshot exists because of item 10.
+10. **Screenshots of KWin are unavailable in this environment.** KWin's
+    ScreenShot2 plugin requires its EGL backend. With no accessible DRM node KWin
+    uses QPainter and returns `Error.Cancelled` for every capture. The scale
+    numbers above come from the session's logs, not from pixels. The sway
+    screenshots in `out/live/` are real compositor captures.
 
 ## Desktop behaviour
 
-8. **Dock auto-hide is incomplete.** The setting makes the dock reserve no space
-   and the layout honours it, but the dock does not slide in when the pointer
-   reaches the edge.
-9. **Photographic wallpapers cannot sit behind the glass.** The wallpaper is
-   generated by the renderer, so the glass blurs real pixels. A user wallpaper
-   image has no sampling path yet.
-10. **Notifications are the session's own.** There is no D-Bus
+11. **Dock auto-hide is incomplete.** The setting makes the dock reserve no space
+    and the layout honours it, but the dock does not slide in when the pointer
+    reaches the edge.
+12. **Photographic wallpapers cannot sit behind the glass.** The wallpaper is
+    generated by the renderer, so the glass blurs real pixels. A user wallpaper
+    image has no sampling path yet.
+13. **Notifications are the session's own.** There is no D-Bus
     `org.freedesktop.Notifications` server, so other applications cannot post
     notifications to the Cobalt OS shell yet. Only the newest card is shown.
-11. **Only the launcher animates.** The motion engine supports seven categories;
+14. **Only the launcher animates.** The motion engine supports seven categories;
     the session uses one of them (`Launcher`). Everything else changes state
     instantly.
-12. **Application launch is `Command::spawn`.** A launched application is not
+15. **Application launch is `Command::spawn`.** A launched application is not
     tracked: no window matching, no running indicator that reflects reality, no
     "already running, focus it" behaviour. The dock's running dot is still the
     prototype's first-icon marker.
-13. **Workspaces, window rules and keyboard shortcut policy belong to the
+16. **Workspaces, window rules and keyboard shortcut policy belong to the
     compositor.** Cobalt OS does not control them yet (ADR-0008).
 
 ## Correctness gaps inherited from 0.1
 
-14. **GPU model name is missing.** `system-core` reports the vendor and the PCI
+17. **GPU model name is missing.** `system-core` reports the vendor and the PCI
     address, and marks the model as unavailable. It needs a PCI ID database
     (for example `pci.ids`) that is not bundled.
-15. **No CPU usage in the widget.** Usage needs two `/proc/stat` samples; the
+18. **No CPU usage in the widget.** Usage needs two `/proc/stat` samples; the
     session does not yet poll it on a timer.
-16. **VRAM and fan readings** are read only when the driver exposes them. Many
+19. **VRAM and fan readings** are read only when the driver exposes them. Many
     drivers do not.
-17. **The clock is UTC.** The session formats the date from the Unix time with
+20. **The clock is UTC.** The session formats the date from the Unix time with
     `system_core::format_utc`. It does not read the system time zone yet, so a
     user in another zone sees the wrong hour.
 
@@ -103,15 +108,15 @@ against recorded file contents.
 
 ## Assets and content
 
-18. Only 23 Lucide icons are embedded. The rest are added as screens need them.
-19. Only Geist Regular and Medium are bundled, so the renderer draws those two
+21. Only 23 Lucide icons are embedded. The rest are added as screens need them.
+22. Only Geist Regular and Medium are bundled, so the renderer draws those two
     weights. The interface and monospace font settings are written to the
     settings file and applied to GTK, not to the shell renderer.
-20. No wallpapers are bundled. The preview draws a generated gradient.
+23. No wallpapers are bundled. The preview draws a generated gradient.
 
 ## Naming
 
-21. **Internal identifiers still use the old prefix.** Application ids are
+24. **Internal identifiers still use the old prefix.** Application ids are
     `org.cmplx.*` and the code lives in crates named `shell`, `system-*`. The
     product name is Cobalt OS everywhere a user sees it. Renaming the ids needs a
     chosen reverse-DNS name and a settings migration for the pinned dock list, so
@@ -119,20 +124,26 @@ against recorded file contents.
 
 ## ArtCraft
 
-22. Two application IDs are verified from the official site
+25. Two application IDs are verified from the official site
     (`ai.storyteller.artcraft-launcher`, `ai.storyteller.pdfcraft`). The other IDs
     must be read from `flatpak remote-ls artcraft-oci`; they are not guessed. No
-    ArtCraft application has been installed or tested by this project yet.
+    ArtCraft application has been installed or tested by this project yet. The
+    image declares the remote in `/etc/flatpak/remotes.d/`; it does not install
+    an application.
 
 ## Testing gaps
 
-23. There is no test on real hardware, no GPU frame-time measurement, no
-    suspend test and no installer test. The sway session used the pixman software
-    renderer, so its timings say nothing about a GPU session. The pointer and
-    keyboard in the live test were compositor virtual devices, not hardware.
-
-24. **A compositor disconnect leaves the control socket behind.** When sway is
+26. There is no test on real hardware, no GPU frame-time measurement, no
+    suspend test and no installer test. The KWin and sway sessions used software
+    rendering, so their timings say nothing about a GPU session.
+27. **A compositor disconnect leaves the control socket behind.** When sway is
     killed under a running session, GTK exits with status 1 without running
     destructors, so `$XDG_RUNTIME_DIR/cobalt-session.sock` stays on disk. The next
     start removes a socket that does not answer and binds its own (verified).
-    The file is mode 0600, so only the logged-in user could connect to it.
+    The file is mode 0600, so only the logged-in user could connect to it. A clean
+    `--quit` removes it; KWin `--exit-with-session` exits cleanly after that.
+28. **KWin from the image needs a privileged container for the test.** Fedora's
+    `kwin_wayland` has the file capability `cap_sys_nice=ep`. Rootless Podman
+    sets `no_new_privs`, so exec fails with `Operation not permitted`; the
+    privileged test container lifts that restriction. This is a test-environment
+    limitation, not a missing capability on a normal Fedora boot.

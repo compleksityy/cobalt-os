@@ -53,11 +53,11 @@ None of the other crates depend on these modules.
 2. It builds the application catalog from the XDG application directories. Only
    entries with a real command are marked launchable.
 3. On Linux it reads the first monitor from GDK: the logical size and the
-   scale factor. `--width`, `--height` and `--scale` override it. Without them the
-   session follows the output once a second, so a scale or resolution change
-   reaches the desktop without a restart. It also starts in GTK's dark or light
-   preference instead of flashing the default. A desktop-portal colour scheme
-   is not tested.
+   fractional `scale` property. `--width`, `--height` and `--scale` override it.
+   Without them the session follows the output once a second, so a scale or
+   resolution change reaches the desktop without a restart. It also starts in
+   GTK's dark or light preference instead of flashing the default. A
+   desktop-portal colour scheme is not tested.
 4. It creates the host. On Linux that is `GtkHost`; anywhere else, or with
    `--headless`, it is `HeadlessHost`.
 5. `Session::start` asks the host for the compositor capabilities. Without
@@ -128,16 +128,31 @@ The layout stays in logical pixels. `Canvas::with_scale` allocates a pixmap at
 `width * scale` by `height * scale`, scales every shape through one tiny-skia
 transform, and rasterises text and icons at the device size. `SurfaceImage` keeps
 the device width and height, so the host does not have to guess. The GTK draw
-function paints the buffer with `1 / scale`, because GTK's cairo context is
-already in logical units: one buffer pixel then reaches one device pixel.
+function maps the buffer to the widget's allocated logical rectangle
+(`logical / buffer`), because GTK's cairo context is already in logical units.
+GTK and the compositor apply the output scale after that, so one buffer pixel
+reaches one device pixel and one-pixel protocol rounding does not shift the
+image.
 
 The wallpaper cache is keyed on the scale as well as the palette, screen size and
 blur setting. A scale change rebuilds it. At 1600 x 900 and scale 2 the cache is
 still 5.76 MB, because the logical screen is 800 x 450 and the buffer is
 1600 x 900.
 
-Fractional scale is the remaining gap: GDK reports an integer monitor scale, so
-125% and 150% outputs snap to a whole factor (known issue 7).
+On KWin 6.6.7, a 1600 x 900 virtual output at 1.25, 1.5, 1.75 and 2.0 reported
+logical sizes 1280 x 720, 1067 x 600, 914 x 514 and 800 x 450. The wallpaper
+buffer was 1600 x 900, 1601 x 900, 1600 x 900 and 1600 x 900. KWin's 175% output
+has an effective scale of 1.7509727 because 900 device pixels over 514 logical
+pixels is not exactly 1.75; mapping the whole buffer to the allocated rectangle
+keeps the pixel grid exact. The image's KWin 6.8.4 produced 1600 x 900 surfaces
+and buffers at scale 1 with `ready in 327 ms`.
+
+KWin's screenshot plugin needs EGL. This development machine has no accessible
+DRM node, so KWin uses QPainter and returns `Error.Cancelled` for ScreenShot2.
+The scale evidence above is from the session log, not captured pixels. Sway's
+screenshots in `out/live/` are real captures.
+
+Per-monitor layout is not implemented: only the first monitor is used.
 
 ## Input handling
 
@@ -152,7 +167,7 @@ On a wlroots compositor, `cobalt-input-probe` creates a
 `zwlr_virtual_pointer_v1` device and keeps it alive while it reads commands. The
 compositor adds a pointer to the seat, GTK binds it and the normal event path runs.
 This is how pointer input was verified on headless sway; it is a virtual device,
-not a physical mouse (known issue 5). `COBALT_LOG_INPUT=1` prints each event and
+not a physical mouse (known issue 7). `COBALT_LOG_INPUT=1` prints each event and
 the action it produced; `COBALT_LOG_PERF=1` prints the counters every 300 frames.
 
 - **Hit testing** goes launcher first (search field, tiles, then the backdrop),
@@ -184,12 +199,14 @@ cobalt-session --quit     # stop the session
 
 The running session listens on `$XDG_RUNTIME_DIR/cobalt-session.sock`, created
 with mode 0600. The socket carries one word and a one-word answer. It needs no
-D-Bus service and no privilege. `Control::Toggle` reaches the frame timer, which
-calls the same `Session::toggle_launcher` that the Super key uses. A socket left
-behind by a session that stopped badly is removed at the next start, and the
-socket is deleted on a clean exit. If the compositor dies, GTK exits without
-running destructors and the socket stays on disk; the next start removes the
-socket that does not answer and binds its own (verified, known issue 24).
+D-Bus service and no privilege. A missing or empty `XDG_RUNTIME_DIR` is refused
+rather than falling back to a shared `/tmp`, because another user could take the
+well-known name first. `Control::Toggle` reaches the frame timer, which calls the
+same `Session::toggle_launcher` that the Super key uses. A socket left behind by
+a session that stopped badly is removed at the next start, and the socket is
+deleted on a clean exit. If the compositor dies, GTK exits without running
+destructors and the socket stays on disk; the next start removes the socket that
+does not answer and binds its own (verified, known issue 27).
 
 ## Configuration propagation
 
@@ -217,6 +234,8 @@ Appearance (GTK)  --writes-->  settings.toml  --mtime poll-->  Session::apply_se
 - GTK 4.14 or newer and libgtk4-layer-shell 1.0 or newer at runtime.
 - On Fedora 45: `dnf install gtk4 libadwaita gtk4-layer-shell` for the runtime and
   `gtk4-devel libadwaita-devel gtk4-layer-shell-devel` to build.
+- KWin 6.8.4 from the image and KWin 6.6.7 on Ubuntu both provide these; SDDM's
+  Wayland session hand-off has not been tested.
 
 The host asks `libgtk4-layer-shell` whether the protocol is available; GTK does
 not expose the Wayland registry, so the session cannot list the missing globals
@@ -224,12 +243,14 @@ individually. `system-wayland` does that check properly for any other backend.
 
 ## Current limitations
 
-1. The GTK host and the Appearance window were built and run on Ubuntu 26.04 with
-   sway 1.11 (headless, software rendering). They were not tried on Fedora or
-   KWin. Pointer and keyboard input were verified through compositor virtual
-   devices, not hardware. See `docs/known-issues.md`.
-2. Whole-number scale factors work and a live 2x to 1x change was verified.
-   Fractional scaling and per-monitor layout are not implemented.
+1. The GTK host was built and run on Ubuntu 26.04 with sway 1.11 and KWin 6.6.7,
+   and inside the Fedora 45 image with KWin 6.8.4 (virtual output, software
+   rendering). The image has not been booted and SDDM has not started the
+   session. Pointer and keyboard input were verified through compositor virtual
+   devices on sway, not hardware or KWin. See `docs/known-issues.md`.
+2. Fractional scales 1.25, 1.5, 1.75 and 2.0 are implemented and measured on
+   KWin, as is 1.0. Per-monitor layout is not implemented; only the first monitor
+   is used. KWin screenshots are blocked by its EGL requirement on this machine.
 3. The dock's auto-hide is a setting that the layout honours as "reserve no
    space"; it does not slide in when the pointer touches the edge.
 4. The wallpaper is generated by the renderer. A photographic wallpaper cannot be

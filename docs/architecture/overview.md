@@ -131,5 +131,6 @@ The shell is split into four parts:
 4. **Host.** A GTK 4 layer-shell backend sends the pixels to the compositor and
    delivers input. `HeadlessHost` replaces it in tests and previews.
 
-Parts 1-3 are tested on any platform. Part 4 exists in two implementations, one of
-which has not been run yet; see `docs/known-issues.md`.
+Parts 1-3 are tested on any platform. Part 4 exists in two implementations:
+`HeadlessHost` in tests and previews, and the GTK host on sway, KWin and the
+built Fedora image. See `docs/known-issues.md`.
