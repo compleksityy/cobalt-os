@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
@@ -115,17 +115,52 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  image:
-    name: Build the bootc image
+  config:
+    name: Check image configuration
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install desktop entry validator
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
+
+      - name: Validate session, SDDM and desktop entries
+        run: ./scripts/check-image-config.sh
+
+  image:
+    name: Build and inspect the bootc image
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     steps:
       - uses: actions/checkout@v4
 
       # The image is large and needs a registry to be useful, so this job only
       # proves that the Containerfile builds. It does not publish anything.
+      - name: Install podman
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq podman
+
       - name: Build image
         run: podman build -f os/image/Containerfile -t cobalt-os:ci .
 
       - name: Lint the image
         run: podman run --rm cobalt-os:ci bootc container lint
+
+      - name: Inspect the image
+        run: |
+          set -euo pipefail
+          podman run --rm cobalt-os:ci bash -euc '
+            test -x /usr/bin/kwin_wayland
+            test -x /usr/bin/cobalt-session
+            test -x /usr/bin/appearance
+            test -f /usr/share/wayland-sessions/cobalt.desktop
+            grep -qx "Exec=/usr/bin/kwin_wayland --xwayland --exit-with-session=/usr/bin/cobalt-session" /usr/share/wayland-sessions/cobalt.desktop
+            test -f /etc/sddm.conf.d/10-cobalt.conf
+            grep -qx "DisplayServer=wayland" /etc/sddm.conf.d/10-cobalt.conf
+            test -f /usr/share/applications/org.cmplx.Appearance.desktop
+            test -f /usr/lib/sysusers.d/cobalt.conf
+            test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
+            flatpak remotes --system | grep -q flathub
+            systemctl is-enabled sddm
+            test "$(systemctl get-default)" = graphical.target
+            rpm -q kwin sddm gtk4 libadwaita gtk4-layer-shell
+          '
